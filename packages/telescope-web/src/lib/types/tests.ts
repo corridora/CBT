@@ -51,7 +51,6 @@ export interface IngestResult {
   duplicate: boolean;
   publicationState: 'committed';
   originalZipKey?: string;
-  originalZipSize?: number;
   files: Record<string, StoredArtifact>;
 }
 
@@ -119,6 +118,7 @@ export type Tests = {
   content_rating: string;
   publication_state?: PublicationState;
   visibility?: ResultVisibility;
+  private_review_approved_at?: number | bigint | null;
   execution_status?: string;
   run_type?: 'single' | 'scenario';
   step_count?: number;

@@ -30,8 +30,12 @@ telescope agent --controller https://telescope.example.com \
 
 Make the token file readable only by the agent's runtime user. Supply an explicit
 hostname/IP allowlist; `*.example.com` permits subdomains. Include the target's
-required asset, API, and redirect hosts. The policy is enforced for browser
-requests, including redirects; `localhost` refers to the agent machine/container.
+required asset, API, and redirect hosts. A per-run loopback proxy checks HTTP
+requests and HTTPS or WebSocket tunnel destinations, including new hosts reached
+through redirects. Browser traffic uses the proxy without direct fallback.
+`localhost` refers to the agent machine or container, so only allow it when the
+agent can safely reach local services. Use trusted DNS for approved hosts and
+network isolation for the agent and any operator-installed scripts.
 Output paths and result upload destinations are owned by the service.
 
 HTTPS is required except for loopback. For a deliberately private HTTP development
@@ -39,13 +43,12 @@ controller, use `--allowInsecureHttp`; this is an explicit transport exception a
 does not disable redirect or credential checks. Use the platform's CA configuration
 for a private TLS certificate rather than disabling verification.
 
-An agent registers installed browser names, available version information,
-platform/architecture, emulation device names, and optional features. A version
-that cannot be read safely is explicitly unknown until the capture; the HAR
-records the browser actually used. Missing capabilities are errors, not silent
-browser substitutions. Network throttling is advertised only when the agent's
-Linux environment exposes the required module; runtime permission checks still
-apply.
+Managed agents advertise installed Chromium-family browsers and Chromium device
+profiles. Standalone runs also support Firefox and WebKit. Proxying affects DNS
+and connection measurements, and the managed browser disables QUIC and
+non-proxied WebRTC UDP. Version information is reported when available, and the
+HAR records the browser actually used. Network throttling is advertised only on
+Linux with the required module and is subject to runtime permission checks.
 
 ## Run and inspect
 
@@ -56,8 +59,10 @@ validated test settings, without exposing shell commands or arbitrary file paths
 The job page persists progress, cancellation, execution attempts, and result
 delivery independently of the browser tab. Once stored, its result link uses the
 controller's own data and stays usable after the agent stops. Private remote
-captures and downloads require the instance administrator session. Instance
-content review can leave a stored result pending or restricted.
+captures and downloads require the instance administrator session. If Workers AI
+content rating is enabled, the administrator must approve review on each private
+result before its captured text and screenshots are sent to Workers AI. The
+review uses the stored capture and makes no additional request to the target.
 
 Cancellation requests reach the agent on its next heartbeat. An expired execution
 lease is reconciled as interruption; retries create a new attempt and do not

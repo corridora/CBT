@@ -24,8 +24,10 @@ import { normalizeCLIConfig } from './config.js';
 import { ScenarioManifestSchema } from './contracts.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
 import { listTrustedScripts, resolveTrustedScript } from './scriptRegistry.js';
+import { isAllowedBrowserURL } from './agentBrowserProxy.js';
 import type {
   AgentOptions,
+  BrowserName,
   CLIOptions,
   LaunchOptions,
   RunProgress,
@@ -110,10 +112,14 @@ export async function startAgent(options: AgentOptions): Promise<void> {
     .filter(Boolean);
   if (allowHosts.length === 0)
     throw new Error('An explicit --allowHosts target allowlist is required');
-  if (allowHosts.some(host => !/^(\*\.)?[a-z0-9._:\[\]-]+$/.test(host)))
+  if (allowHosts.some(host => !/^(\*\.)?[a-z0-9._:[\]-]+$/.test(host)))
     throw new Error(
       'Allowlist entries must be hostnames/IPs or *.domain patterns',
     );
+  const executables = installedBrowserExecutables();
+  const browsers = [...executables.keys()];
+  if (!browsers.length)
+    throw new Error('Install a Chromium browser to run managed agent jobs');
   const spoolDir = path.resolve(options.spoolDir ?? './telescope-agent-spool');
   await mkdir(spoolDir, { recursive: true, mode: 0o700 });
   await chmod(spoolDir, 0o700);
@@ -436,7 +442,7 @@ export async function startAgent(options: AgentOptions): Promise<void> {
     const url = new URL(claim.options.url);
     if (
       !['http:', 'https:'].includes(url.protocol) ||
-      !hostAllowed(url.hostname, allowHosts)
+      !isAllowedBrowserURL(url, allowHosts)
     ) {
       await request(
         'event',
@@ -466,7 +472,19 @@ export async function startAgent(options: AgentOptions): Promise<void> {
     let runOptions: LaunchOptions;
     try {
       const { scriptId, scriptHash, ...transport } = claim.options;
+      if (
+        'script' in transport ||
+        'flags' in transport ||
+        'args' in transport
+      ) {
+        throw new Error(
+          'Managed agent jobs cannot select script paths or browser flags',
+        );
+      }
       runOptions = normalizeCLIConfig(transport as CLIOptions);
+      if (!runOptions.browser || !browsers.includes(runOptions.browser)) {
+        throw new Error('The requested browser is unavailable on this agent');
+      }
       if (typeof scriptId === 'string') {
         if (typeof scriptHash !== 'string')
           throw new Error('A script version hash is required');
@@ -682,23 +700,21 @@ export async function startAgent(options: AgentOptions): Promise<void> {
   }
 
   try {
-    const browsers = installedBrowsers();
+    const devices = Object.entries(playwright.devices)
+      .filter(([, descriptor]) => descriptor.defaultBrowserType === 'chromium')
+      .map(([name]) => name);
+    const preferredBrowser = browsers.includes('chrome')
+      ? 'chrome'
+      : browsers[0];
     const registration = await request('register', {
       sessionId,
       protocolVersion: PROTOCOL,
       capabilities: {
         browsers,
-        browserVersions: await installedBrowserVersions(browsers),
-        devices: Object.keys(playwright.devices),
+        browserVersions: await installedBrowserVersions(executables),
+        devices,
         deviceBrowsers: Object.fromEntries(
-          Object.entries(playwright.devices).map(([name, descriptor]) => [
-            name,
-            descriptor.defaultBrowserType === 'webkit'
-              ? 'safari'
-              : descriptor.defaultBrowserType === 'firefox'
-                ? 'firefox'
-                : 'chrome',
-          ]),
+          devices.map(name => [name, preferredBrowser]),
         ),
         platform: process.platform,
         architecture: process.arch,
@@ -815,15 +831,6 @@ export async function startAgent(options: AgentOptions): Promise<void> {
     await lock.close();
     await rm(lockPath, { force: true });
   }
-}
-
-function hostAllowed(hostname: string, hosts: string[]): boolean {
-  const normalized = hostname.toLowerCase();
-  return hosts.some(host =>
-    host.startsWith('*.')
-      ? normalized.endsWith(host.slice(1)) && normalized !== host.slice(2)
-      : host === normalized,
-  );
 }
 
 async function directoryBytes(root: string, maximum: number): Promise<number> {
@@ -1004,77 +1011,61 @@ async function describeCapture(
   return files;
 }
 
-function installedBrowsers(): string[] {
-  const browsers: string[] = [];
-  if (existsSync(playwright.chromium.executablePath()))
-    browsers.push('chromium');
-  if (existsSync(playwright.firefox.executablePath())) browsers.push('firefox');
-  if (existsSync(playwright.webkit.executablePath())) browsers.push('safari');
-  const branded: Record<string, string[]> = {
-    chrome: [
-      '/opt/google/chrome/chrome',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+function installedBrowserExecutables(): Map<BrowserName, string> {
+  const candidates: Array<[BrowserName, string[]]> = [
+    ['chromium', [playwright.chromium.executablePath()]],
+    [
+      'chrome',
+      [
+        '/opt/google/chrome/chrome',
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      ],
     ],
-    'chrome-beta': [
-      '/opt/google/chrome-beta/chrome',
-      '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+    [
+      'chrome-beta',
+      [
+        '/opt/google/chrome-beta/chrome',
+        '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+      ],
     ],
-    edge: [
-      '/opt/microsoft/msedge/msedge',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    [
+      'edge',
+      [
+        '/opt/microsoft/msedge/msedge',
+        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      ],
     ],
-    canary: [
-      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+    [
+      'canary',
+      [
+        '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+      ],
     ],
-  };
-  for (const [name, candidates] of Object.entries(branded))
-    if (candidates.some(candidate => existsSync(candidate)))
-      browsers.push(name);
+  ];
+  const browsers = new Map<BrowserName, string>();
+  for (const [name, filenames] of candidates) {
+    const executable = filenames.find(filename => existsSync(filename));
+    if (executable) browsers.set(name, executable);
+  }
   return browsers;
 }
 
 async function installedBrowserVersions(
-  browsers: string[],
+  browsers: ReadonlyMap<BrowserName, string>,
 ): Promise<Record<string, string>> {
-  const candidates: Record<string, string[]> = {
-    chromium: [playwright.chromium.executablePath()],
-    firefox: [playwright.firefox.executablePath()],
-    chrome: [
-      '/opt/google/chrome/chrome',
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ],
-    'chrome-beta': [
-      '/opt/google/chrome-beta/chrome',
-      '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
-    ],
-    edge: [
-      '/opt/microsoft/msedge/msedge',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    ],
-    canary: [
-      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-    ],
-  };
   const versions: Record<string, string> = {};
-  for (const browser of browsers) {
-    const executable = candidates[browser]?.find(filename =>
-      existsSync(filename),
-    );
-    versions[browser] = executable
-      ? await new Promise<string>(resolve => {
-          execFile(
-            executable,
-            ['--version'],
-            { encoding: 'utf8', timeout: 3000, maxBuffer: 65_536 },
-            (error, stdout, stderr) => {
-              const match = `${stdout} ${stderr}`.match(
-                /\d+\.\d+(?:\.\d+){0,3}/,
-              );
-              resolve(!error && match ? match[0] : 'unknown until capture');
-            },
-          );
-        })
-      : 'unknown until capture';
+  for (const [browser, executable] of browsers) {
+    versions[browser] = await new Promise<string>(resolve => {
+      execFile(
+        executable,
+        ['--version'],
+        { encoding: 'utf8', timeout: 3000, maxBuffer: 65_536 },
+        (error, stdout, stderr) => {
+          const match = `${stdout} ${stderr}`.match(/\d+\.\d+(?:\.\d+){0,3}/);
+          resolve(!error && match ? match[0] : 'unknown until capture');
+        },
+      );
+    });
   }
   return versions;
 }

@@ -2,12 +2,9 @@ import { env } from 'cloudflare:workers';
 
 import type { APIContext, APIRoute } from 'astro';
 import { ContentRating } from '@/lib/types/tests';
-import {
-  isValidTestId,
-  isExpectedTelescopeFile,
-  toPosixPath,
-} from '@/lib/utils/security';
+import { isExpectedTelescopeFile, toPosixPath } from '@/lib/utils/security';
 import { checkTestRating } from '@/lib/utils/contentRatingCache';
+import { getResultAccess, resultNotAvailable } from '@/lib/utils/resultAccess';
 
 /**
  * Serve files from R2 bucket
@@ -16,14 +13,13 @@ import { checkTestRating } from '@/lib/utils/contentRatingCache';
  * Used for serving screenshots and other test artifacts
  */
 export const GET: APIRoute = async (context: APIContext) => {
-  const { testId, filename } = context.params;
+  const access = getResultAccess(context);
+  if (!access) return resultNotAvailable();
+  const { testId } = access;
+  const { filename } = context.params;
   const normalizedFilename = filename ? toPosixPath(filename) : undefined;
-  if (!testId || !normalizedFilename) {
-    return new Response('Missing testId or filename', { status: 400 });
-  }
-  // Validate testId format: YYYY_MM_DD_HH_MM_SS_UUID
-  if (!isValidTestId(testId)) {
-    return new Response('Invalid testId format', { status: 400 });
+  if (!normalizedFilename) {
+    return new Response('Missing filename', { status: 400 });
   }
   // Ensure filename matches expected Telescope output files
   if (!isExpectedTelescopeFile(normalizedFilename)) {
@@ -31,7 +27,7 @@ export const GET: APIRoute = async (context: APIContext) => {
   }
   const aiEnabled = env.ENABLE_AI_RATING === 'true';
   if (aiEnabled) {
-    const rating = await checkTestRating(context, testId);
+    const rating = await checkTestRating(context, access);
     if (rating !== ContentRating.SAFE) {
       return new Response('Test file not available', { status: 404 });
     }

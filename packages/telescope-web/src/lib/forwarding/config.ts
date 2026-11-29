@@ -20,11 +20,11 @@ function numberSetting(
   return value;
 }
 
-/** A missing destination or an explicitly disabled switch stops automatic sends. */
+/** Automatic sends require both a destination and explicit opt-in. */
 export function forwardingEnabled(bindings: object): boolean {
   return (
     !!getBindingString(bindings, 'UPLOAD_FORWARD_URL') &&
-    getBindingString(bindings, 'UPLOAD_FORWARD_ENABLED') !== 'false'
+    getBindingString(bindings, 'UPLOAD_FORWARD_ENABLED') === 'true'
   );
 }
 

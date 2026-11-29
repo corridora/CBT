@@ -2,6 +2,7 @@ import type { APIContext } from 'astro';
 import { getPrismaClient } from '@/lib/prisma/client';
 import { getTestRating } from '@/lib/repositories/testRepository';
 import { ContentRating } from '@/lib/types/tests';
+import type { ResultAccess } from '@/lib/utils/resultAccess';
 
 /**
  * Check test rating with cache
@@ -11,7 +12,7 @@ import { ContentRating } from '@/lib/types/tests';
  */
 export async function checkTestRating(
   context: APIContext,
-  testId: string,
+  { testId, visibility }: ResultAccess,
 ): Promise<string> {
   const cacheKey = `https://rating/${testId}`;
   const cache = await caches.open('rating-cache');
@@ -24,7 +25,7 @@ export async function checkTestRating(
     console.warn(`[Cache] Cache read error (ignoring):`, error);
   }
   const prisma = getPrismaClient(context);
-  const test = await getTestRating(prisma, testId);
+  const test = await getTestRating(prisma, testId, visibility);
   if (!test) {
     return ContentRating.UNKNOWN;
   }

@@ -7,7 +7,7 @@ import {
   forwardingEnabled,
   listForwarding,
   processForwarding,
-  scheduleForward,
+  reserveForwardingArchive,
   trustedForwardProvenance,
 } from '@/lib/forwarding/service';
 import type { ForwardingDelivery } from '@/lib/forwarding/types';
@@ -88,30 +88,31 @@ export const POST: APIRoute = async context => {
       context.request,
       await sha256(archive),
     );
-    const retainOriginal = forwardingEnabled(env) && !provenance.trusted;
+    const canForward =
+      visibility === 'public' && forwardingEnabled(env) && !provenance.trusted;
     let forwarding: ForwardingDelivery | null = null;
     const receipt = await ingestResultArchive(context, archive, {
       metadata: { name, description, source },
       visibility,
-      retainOriginal,
-      beforeCommit: async committed => {
-        forwarding = await scheduleForward(
-          context,
-          committed,
-          {
-            name,
-            description,
-            source,
-            filename: file.name,
-          },
-          provenance,
-        );
-      },
+      reserveOriginal: canForward
+        ? async (result, size, token) => {
+            const reservation = await reserveForwardingArchive(
+              context,
+              result,
+              size,
+              token,
+              { name, description, source, filename: file.name },
+              provenance,
+            );
+            forwarding = reservation?.delivery ?? null;
+            return reservation?.archiveKey;
+          }
+        : undefined,
     });
     if (context.locals.isAdmin && receipt.duplicate) {
       forwarding = (await listForwarding(env, receipt.testId, 1))[0] ?? null;
     }
-    if (!receipt.duplicate && retainOriginal) {
+    if (!receipt.duplicate && receipt.originalZipKey) {
       context.locals.cfContext.waitUntil(
         processForwarding(context).catch(error =>
           console.error('Forwarding wake-up failed:', (error as Error).message),

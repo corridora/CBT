@@ -86,6 +86,11 @@ const TERMINAL: ForwardingState[] = [
   'cancelled',
 ];
 
+function forwardingUrl(): string | undefined {
+  if (process.env.UPLOAD_FORWARD_ENABLED !== 'true') return undefined;
+  return process.env.UPLOAD_FORWARD_URL || undefined;
+}
+
 function writeJson(filename: string, value: unknown): void {
   const temporary = `${filename}.${crypto.randomUUID()}.tmp`;
   const descriptor = fs.openSync(temporary, 'wx', 0o600);
@@ -199,8 +204,8 @@ export class LocalForwarder {
   }
 
   private configuration(): Settings | null {
-    const raw = process.env.UPLOAD_FORWARD_URL;
-    if (!raw || process.env.UPLOAD_FORWARD_ENABLED === 'false') return null;
+    const raw = forwardingUrl();
+    if (!raw) return null;
     const url = new URL(raw);
     if (url.username || url.password || url.hash)
       throw new Error(
@@ -372,9 +377,7 @@ export class LocalForwarder {
     destinationLabel: string | null;
     originalArchive: true;
   } {
-    const enabled =
-      !!process.env.UPLOAD_FORWARD_URL &&
-      process.env.UPLOAD_FORWARD_ENABLED !== 'false';
+    const enabled = !!forwardingUrl();
     return {
       enabled,
       destinationLabel: enabled

@@ -29,7 +29,15 @@ COPY packages/waterfall/package.json packages/waterfall/package.json
 RUN npm ci --ignore-scripts --workspace packages/telescope --include-workspace-root
 
 COPY LICENSE ./LICENSE
-COPY packages/telescope/ packages/telescope/
+COPY packages/telescope/tsconfig.json packages/telescope/tsconfig.json
+COPY packages/telescope/src/ packages/telescope/src/
+COPY packages/telescope/processors/ packages/telescope/processors/
+COPY packages/telescope/support/ packages/telescope/support/
+COPY packages/telescope/img/ packages/telescope/img/
+
+# The standalone Compose example uses this supervisor and its target fixture.
+COPY packages/telescope/docker/standalone.mjs packages/telescope/docker/standalone.mjs
+COPY packages/telescope/docker/fixtures/target.mjs packages/telescope/docker/fixtures/target.mjs
 
 # Keep browser binaries aligned with all Playwright packages and the CI image.
 RUN node -e "for (const name of ['playwright', 'playwright-webkit', '@playwright/test']) { const version = require(name + '/package.json').version; if (version !== process.argv[1]) throw new Error(name + ' version ' + version + ' must match ' + process.argv[1]); }" "$PLAYWRIGHT_VERSION" \

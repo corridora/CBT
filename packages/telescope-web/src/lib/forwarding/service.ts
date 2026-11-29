@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 
 import { getBindingString } from '@/lib/auth';
+import type { IngestResult } from '@/lib/types/tests';
 
 import {
   forwardingEnabled,
@@ -16,7 +17,6 @@ import type {
   ForwardingReceipt,
   ForwardMetadata,
   ForwardProvenance,
-  ForwardUploadReceipt,
 } from './types';
 
 const TABLE = 'upload_forward_deliveries';
@@ -94,6 +94,7 @@ export function describeForwarding(
     receipt: safeReceipt(row.receipt_json),
     retryAvailable:
       !row.archive_deleted_at &&
+      !row.archive_delete_started_at &&
       row.source_expires_at > Date.now() &&
       !['accepted', 'sending', 'blocked', 'expired'].includes(row.state),
     cancellationRequested: row.cancel_requested === 1,
@@ -159,39 +160,35 @@ export async function trustedForwardProvenance(
   return valid ? { trusted: true, chain: instances } : empty;
 }
 
-/** Persist one forwarding intent before local publication; sends require committed data. */
-export async function scheduleForward(
+/** Reserve spool capacity before storing original bytes; delivery waits for publication. */
+export async function reserveForwardingArchive(
   context: { request: Request },
-  receipt: ForwardUploadReceipt,
+  receipt: Pick<IngestResult, 'testId' | 'zipKey' | 'contentRating'>,
+  archiveSize: number,
+  ingestionToken: string,
   metadata: ForwardMetadata,
   provenance?: ForwardProvenance,
   bindings: typeof env = env,
-): Promise<ForwardingDelivery | null> {
+): Promise<{ archiveKey: string; delivery: ForwardingDelivery } | null> {
   const config = await getForwardingConfiguration(
     bindings,
     new URL(context.request.url).origin,
   );
   if (!config) return null;
-  const previous = await bindings.TELESCOPE_DB.prepare(
-    `SELECT * FROM ${TABLE} WHERE test_id = ? ORDER BY created_at DESC LIMIT 1`,
-  )
-    .bind(receipt.testId)
-    .first<ForwardingDeliveryRow>();
-  if (receipt.duplicate) return previous ? describeForwarding(previous) : null;
   const origin =
     provenance ??
     (await trustedForwardProvenance(context.request, receipt.zipKey, bindings));
   // Forwarded archives are accepted locally, but are not automatically relayed again.
   if (origin.trusted) return null;
-  if (!receipt.originalZipKey || !/^[a-f0-9]{64}$/.test(receipt.zipKey)) {
-    throw new Error(
-      'Forwarding requires the retained original ZIP and its checksum',
-    );
-  }
-  const original = await bindings.RESULTS_BUCKET.head(receipt.originalZipKey);
-  if (!original) throw new Error('The original ZIP is not durably stored');
-  if (original.size > config.maxArchiveBytes)
+  if (
+    !Number.isSafeInteger(archiveSize) ||
+    archiveSize < 1 ||
+    !/^[a-f0-9]{64}$/.test(receipt.zipKey)
+  )
+    throw new Error('Invalid original archive reservation');
+  if (archiveSize > config.maxArchiveBytes)
     throw new Error('The ZIP exceeds the forwarding size limit');
+  const archiveKey = `_private/uploads/${receipt.testId}/${receipt.zipKey}-${config.version}.zip`;
   const filename =
     (metadata.filename ?? `${receipt.testId}.zip`)
       .split(/[\\/]/)
@@ -214,20 +211,27 @@ export async function scheduleForward(
         ? 'blocked'
         : 'waiting_review'
     : 'pending';
+  if (state === 'blocked') return null;
+  const ownsPublicIngestion = `EXISTS (
+    SELECT 1 FROM tests WHERE test_id = ? AND visibility = 'public'
+      AND publication_state = 'staging' AND ingestion_token = ?
+      AND ingestion_expires_at >= unixepoch()
+  )`;
   const inserted = await bindings.TELESCOPE_DB.prepare(
     `INSERT OR IGNORE INTO ${TABLE}
       (delivery_id, test_id, archive_key, archive_sha256, archive_size, filename,
        metadata_json, destination_url, destination_label, config_version, settings_json,
-       instance_chain, state, created_at, updated_at, next_attempt_at, source_expires_at, terminal_at)
-     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-     WHERE (SELECT COALESCE(SUM(archive_size),0) FROM ${TABLE} WHERE archive_deleted_at IS NULL) + ? <= ?`,
+       instance_chain, state, created_at, updated_at, next_attempt_at, source_expires_at)
+     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+     WHERE ${ownsPublicIngestion}
+       AND (SELECT COALESCE(SUM(archive_size),0) FROM ${TABLE} WHERE archive_deleted_at IS NULL) + ? <= ?`,
   )
     .bind(
       id,
       receipt.testId,
-      receipt.originalZipKey,
+      archiveKey,
       receipt.zipKey,
-      original.size,
+      archiveSize,
       filename,
       JSON.stringify(safeMetadata),
       config.destinationUrl,
@@ -240,18 +244,33 @@ export async function scheduleForward(
       now,
       now,
       now + config.maxAgeMs,
-      state === 'blocked' ? now : null,
-      original.size,
+      receipt.testId,
+      ingestionToken,
+      archiveSize,
       config.maxSpoolBytes,
     )
     .run();
   if (!inserted.meta.changes) {
-    const existing = await bindings.TELESCOPE_DB.prepare(
-      `SELECT * FROM ${TABLE} WHERE test_id = ? AND config_version = ?`,
-    )
-      .bind(receipt.testId, config.version)
-      .first<ForwardingDeliveryRow>();
-    if (existing) return describeForwarding(existing);
+    const [current, existing] = await bindings.TELESCOPE_DB.batch([
+      bindings.TELESCOPE_DB.prepare(
+        `SELECT 1 WHERE ${ownsPublicIngestion}`,
+      ).bind(receipt.testId, ingestionToken),
+      bindings.TELESCOPE_DB.prepare(
+        `SELECT * FROM ${TABLE} WHERE test_id = ? AND config_version = ?`,
+      ).bind(receipt.testId, config.version),
+    ]);
+    if (!current.results.length) return null;
+    const row = existing.results[0] as ForwardingDeliveryRow | undefined;
+    if (row) {
+      if (
+        row.archive_deleted_at !== null ||
+        row.archive_delete_started_at !== null ||
+        row.source_expires_at <= now ||
+        !['waiting_review', 'pending', 'retrying', 'paused'].includes(row.state)
+      )
+        return null;
+      return { archiveKey: row.archive_key, delivery: describeForwarding(row) };
+    }
     throw new Error(
       'The retained forwarding spool is full; forwarding was not scheduled',
     );
@@ -263,7 +282,7 @@ export async function scheduleForward(
     .first<ForwardingDeliveryRow>();
   if (!row)
     throw new Error('Forwarding intent could not be read after storage');
-  return describeForwarding(row);
+  return { archiveKey: row.archive_key, delivery: describeForwarding(row) };
 }
 
 /** Read delivery history without exposing outbound secrets or storage locations. */
@@ -338,6 +357,17 @@ async function reconcile(
     .run();
   await database
     .prepare(
+      `UPDATE ${TABLE} SET state = 'blocked', terminal_at = ?, updated_at = ?,
+       last_error = 'Result visibility does not permit forwarding'
+     WHERE (state IN (${UNSENT}, 'failed', 'cancelled')
+         OR (state = 'sending' AND lease_expires_at IS NULL))
+       AND EXISTS (SELECT 1 FROM tests WHERE tests.test_id = ${TABLE}.test_id
+         AND tests.visibility IS NOT 'public')`,
+    )
+    .bind(now, now)
+    .run();
+  await database
+    .prepare(
       `UPDATE ${TABLE} SET state = 'expired', terminal_at = ?, updated_at = ?,
        lease_token = NULL, lease_expires_at = NULL, last_error = 'Original ZIP retention deadline expired'
      WHERE state IN (${UNSENT}) AND source_expires_at <= ?`,
@@ -357,6 +387,7 @@ async function reconcile(
     .prepare(
       `SELECT f.*, t.content_rating FROM ${TABLE} f JOIN tests t ON t.test_id = f.test_id
      WHERE f.state IN ('waiting_review','pending','retrying') AND t.publication_state = 'committed'
+       AND t.visibility = 'public'
      LIMIT 100`,
     )
     .all<ForwardingDeliveryRow & { content_rating: string }>();
@@ -413,17 +444,24 @@ export async function cleanupForwarding(
         ? config.acceptedRetentionMs
         : config.terminalRetentionMs;
     if (row.terminal_at! + retention > now) continue;
-    const other = await bindings.TELESCOPE_DB.prepare(
-      `SELECT delivery_id FROM ${TABLE} WHERE archive_key = ? AND delivery_id != ?
-       AND archive_deleted_at IS NULL AND state NOT IN (${TERMINAL}) LIMIT 1`,
+    const claimed = await bindings.TELESCOPE_DB.prepare(
+      `UPDATE ${TABLE} SET archive_delete_started_at = ?
+       WHERE archive_key = ? AND archive_deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM tests WHERE tests.test_id = ${TABLE}.test_id
+           AND publication_state = 'staging' AND ingestion_token IS NOT NULL
+           AND ingestion_expires_at >= unixepoch())
+         AND NOT EXISTS (SELECT 1 FROM ${TABLE} active
+           WHERE active.archive_key = ${TABLE}.archive_key
+             AND active.archive_deleted_at IS NULL AND active.state NOT IN (${TERMINAL}))`,
     )
-      .bind(row.archive_key, row.delivery_id)
-      .first();
-    if (other) continue;
+      .bind(now, row.archive_key)
+      .run();
+    if (!claimed.meta.changes) continue;
     await bindings.RESULTS_BUCKET.delete(row.archive_key);
     await bindings.TELESCOPE_DB.prepare(
       `UPDATE ${TABLE} SET archive_deleted_at = ?, updated_at = ?
-       WHERE archive_key = ? AND state IN (${TERMINAL}) AND archive_deleted_at IS NULL`,
+       WHERE archive_key = ? AND state IN (${TERMINAL}) AND archive_deleted_at IS NULL
+         AND archive_delete_started_at IS NOT NULL`,
     )
       .bind(now, now, row.archive_key)
       .run();
@@ -612,6 +650,26 @@ async function deliver(
         `${row.delivery_id}\n${row.archive_sha256}\n${chain.join(',')}`,
       ),
     );
+  const eligible = await bindings.TELESCOPE_DB.prepare(
+    `SELECT 1 FROM ${TABLE} f JOIN tests t ON t.test_id = f.test_id
+       WHERE f.delivery_id = ? AND f.state = 'sending' AND f.lease_token = ?
+         AND f.lease_expires_at > ? AND f.cancel_requested = 0
+         AND t.publication_state = 'committed' AND t.visibility = 'public'
+         AND (? = 0 OR t.content_rating = 'safe')`,
+  )
+    .bind(
+      row.delivery_id,
+      row.lease_token,
+      Date.now(),
+      settings.requireReview ? 1 : 0,
+    )
+    .first();
+  if (!eligible) {
+    await multipart.body.cancel();
+    throw new DeliveryFailure(
+      'Local result is no longer eligible for forwarding',
+    );
+  }
   let response: Response;
   try {
     response = await fetch(row.destination_url, {
@@ -692,7 +750,8 @@ export async function processForwarding(
       `SELECT f.* FROM ${TABLE} f JOIN tests t ON t.test_id = f.test_id
        WHERE f.state IN ('pending','retrying') AND f.next_attempt_at <= ?
          AND f.source_expires_at > ? AND f.archive_deleted_at IS NULL
-         AND f.config_version = ? AND t.publication_state = 'committed'
+         AND f.archive_delete_started_at IS NULL
+         AND f.config_version = ? AND t.publication_state = 'committed' AND t.visibility = 'public'
        ORDER BY f.next_attempt_at LIMIT 1`,
     )
       .bind(now, now, configuration.version)
@@ -718,9 +777,9 @@ export async function processForwarding(
       `UPDATE ${TABLE} SET state = 'sending', lease_token = ?, lease_expires_at = ?,
          attempt_count = attempt_count + 1, updated_at = ?
        WHERE delivery_id = ? AND state IN ('pending','retrying') AND next_attempt_at <= ?
-         AND source_expires_at > ? AND archive_deleted_at IS NULL
+         AND source_expires_at > ? AND archive_deleted_at IS NULL AND archive_delete_started_at IS NULL
          AND EXISTS (SELECT 1 FROM tests WHERE tests.test_id = ${TABLE}.test_id
-           AND publication_state = 'committed'
+           AND publication_state = 'committed' AND visibility = 'public'
            AND (? = 0 OR content_rating = 'safe'))`,
     )
       .bind(
@@ -861,9 +920,10 @@ export async function controlForwarding(
     if (['sending', 'accepted', 'expired', 'blocked'].includes(row.state)) {
       throw new Error('This delivery cannot be changed by that action');
     }
-    await bindings.TELESCOPE_DB.prepare(
+    const changed = await bindings.TELESCOPE_DB.prepare(
       `UPDATE ${TABLE} SET state = ?, updated_at = ?, terminal_at = ?, lease_token = NULL,
-        lease_expires_at = NULL, last_error = ? WHERE delivery_id = ? AND state = ?`,
+        lease_expires_at = NULL, last_error = ? WHERE delivery_id = ? AND state = ?
+        AND (? = 'cancel' OR (archive_delete_started_at IS NULL AND archive_deleted_at IS NULL))`,
     )
       .bind(
         action === 'pause' ? 'paused' : 'cancelled',
@@ -874,8 +934,11 @@ export async function controlForwarding(
           : 'Cancelled by an administrator',
         deliveryId,
         row.state,
+        action,
       )
       .run();
+    if (!changed.meta.changes)
+      throw new Error('Delivery is no longer eligible for this action');
   } else {
     if (['sending', 'accepted', 'blocked', 'expired'].includes(row.state)) {
       throw new Error('This delivery cannot be retried or resumed');
@@ -886,21 +949,23 @@ export async function controlForwarding(
         'Restore and enable this delivery’s destination configuration before retrying',
       );
     }
+    const test = await bindings.TELESCOPE_DB.prepare(
+      `SELECT content_rating FROM tests WHERE test_id = ?
+       AND publication_state = 'committed' AND visibility = 'public'`,
+    )
+      .bind(row.test_id)
+      .first<{ content_rating: string }>();
+    if (!test) throw new Error('Local result is not eligible for forwarding');
     if (
       row.source_expires_at <= now ||
       row.archive_deleted_at ||
+      row.archive_delete_started_at ||
       !(await bindings.RESULTS_BUCKET.head(row.archive_key))
     ) {
       throw new Error(
         'Original ZIP is no longer retained; a different ZIP will not be reconstructed',
       );
     }
-    const test = await bindings.TELESCOPE_DB.prepare(
-      'SELECT content_rating FROM tests WHERE test_id = ? AND publication_state = ?',
-    )
-      .bind(row.test_id, 'committed')
-      .first<{ content_rating: string }>();
-    if (!test) throw new Error('Local result is not committed or was removed');
     const requiresReview = snapshot(row).requireReview;
     if (requiresReview && test.content_rating === 'unsafe')
       throw new Error('Content review blocked forwarding');
@@ -908,14 +973,19 @@ export async function controlForwarding(
       requiresReview && test.content_rating !== 'safe'
         ? 'waiting_review'
         : 'pending';
-    await bindings.TELESCOPE_DB.prepare(
+    const changed = await bindings.TELESCOPE_DB.prepare(
       `UPDATE ${TABLE} SET state = ?, updated_at = ?, next_attempt_at = ?, terminal_at = NULL,
        cancel_requested = 0, last_error = NULL,
        retry_budget_start = CASE WHEN ? = 'retry' THEN attempt_count ELSE retry_budget_start END
-       WHERE delivery_id = ? AND state = ?`,
+       WHERE delivery_id = ? AND state = ? AND archive_deleted_at IS NULL
+         AND archive_delete_started_at IS NULL AND source_expires_at > ?
+         AND EXISTS (SELECT 1 FROM tests WHERE tests.test_id = ${TABLE}.test_id
+           AND publication_state = 'committed' AND visibility = 'public')`,
     )
-      .bind(state, now, now, action, deliveryId, row.state)
+      .bind(state, now, now, action, deliveryId, row.state, Date.now())
       .run();
+    if (!changed.meta.changes)
+      throw new Error('Delivery is no longer eligible for retry');
   }
   const updated = await bindings.TELESCOPE_DB.prepare(
     `SELECT * FROM ${TABLE} WHERE delivery_id = ?`,

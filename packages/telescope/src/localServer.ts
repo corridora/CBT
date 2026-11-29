@@ -142,8 +142,8 @@ function json(response: ServerResponse, status: number, value: unknown): void {
 }
 
 /** Compares a browser credential without an early character-by-character return. */
-function sameToken(expected: string, received: unknown): boolean {
-  if (typeof received !== 'string') return false;
+function sameToken(expected: string | undefined, received: unknown): boolean {
+  if (!expected || typeof received !== 'string') return false;
   const first = Buffer.from(expected);
   const second = Buffer.from(received);
   return (
@@ -170,13 +170,24 @@ function terminateWorker(child: ChildProcess): void {
   }
 }
 
+function localChildEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.TELESCOPE_LOCAL_TOKEN;
+  return env;
+}
+
 /** Opens the host UI using an argument array rather than shell-interpolated input. */
 function openLocalBrowser(url: string): void {
-  if (process.env.CI || process.env.RUNNING_IN_DOCKER) return;
-  if (process.platform === 'darwin') execFile('open', [url], () => {});
+  const options = { env: localChildEnvironment() };
+  if (process.platform === 'darwin') execFile('open', [url], options, () => {});
   else if (process.platform === 'win32')
-    execFile('rundll32.exe', ['url.dll,FileProtocolHandler', url], () => {});
-  else execFile('xdg-open', [url], () => {});
+    execFile(
+      'rundll32.exe',
+      ['url.dll,FileProtocolHandler', url],
+      options,
+      () => {},
+    );
+  else execFile('xdg-open', [url], options, () => {});
 }
 
 /**
@@ -192,12 +203,19 @@ export async function startLocalServer(
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('Port must be between 1 and 65535');
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
-  const token =
-    process.env.TELESCOPE_LOCAL_TOKEN ?? crypto.randomBytes(32).toString('hex');
-  if (!/^[a-z0-9_-]{24,256}$/i.test(token))
+  const openBrowser =
+    options.open !== false && !process.env.CI && !process.env.RUNNING_IN_DOCKER;
+  const token = process.env.TELESCOPE_LOCAL_TOKEN;
+  if (token !== undefined && !/^[a-z0-9_-]{24,256}$/i.test(token))
     throw new Error(
       'TELESCOPE_LOCAL_TOKEN must contain 24–256 letters, digits, underscores, or hyphens',
     );
+  if (!token && (!loopback || !openBrowser))
+    throw new Error(
+      'Set TELESCOPE_LOCAL_TOKEN when running without automatic browser sign-in on loopback',
+    );
+  const browserToken = crypto.randomBytes(32).toString('hex');
+  let bootstrap: { token: string; expiresAt: number } | undefined;
   const allowedHosts = new Set([
     '127.0.0.1',
     'localhost',
@@ -219,18 +237,22 @@ export async function startLocalServer(
         ? '127.0.0.1'
         : host;
   const ownOrigin = `http://${displayHost}:${port}`;
-  const localCredential = (headers: Headers): boolean => {
-    const bearer = headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
-    const cookie = (headers.get('cookie') ?? '')
-      .split(';')
-      .map(value => value.trim())
-      .find(value => value.startsWith(`${sessionCookie}=`))
-      ?.slice(sessionCookie.length + 1);
-    const direct =
-      sameToken(token, headers.get('x-telescope-token')) ||
-      sameToken(token, bearer);
-    return direct || sameToken(token, cookie);
-  };
+  const directCredential = (
+    headerToken: unknown,
+    authorization?: string | null,
+  ): boolean =>
+    sameToken(token, headerToken) ||
+    sameToken(browserToken, headerToken) ||
+    sameToken(token, authorization?.match(/^Bearer (.+)$/i)?.[1]);
+  const cookieCredential = (cookieHeader?: string | null): boolean =>
+    sameToken(
+      browserToken,
+      (cookieHeader ?? '')
+        .split(';')
+        .map(value => value.trim())
+        .find(value => value.startsWith(`${sessionCookie}=`))
+        ?.slice(sessionCookie.length + 1),
+    );
   let forwarder: LocalForwarder;
   try {
     forwarder = new LocalForwarder(store, ownOrigin);
@@ -243,13 +265,12 @@ export async function startLocalServer(
     agents = createLocalAgentController({
       store,
       authorizeAdmin: request =>
-        localCredential(request.headers) &&
-        (['GET', 'HEAD'].includes(request.method) ||
-          sameToken(token, request.headers.get('x-telescope-token')) ||
-          sameToken(
-            token,
-            request.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1],
-          )),
+        directCredential(
+          request.headers.get('x-telescope-token'),
+          request.headers.get('authorization'),
+        ) ||
+        (['GET', 'HEAD'].includes(request.method) &&
+          cookieCredential(request.headers.get('cookie'))),
     });
   } catch (error) {
     await forwarder.close();
@@ -305,7 +326,7 @@ export async function startLocalServer(
     update(job);
     const child = fork(path.join(currentDir, 'runWorker.js'), [], {
       detached: process.platform !== 'win32',
-      env: { ...process.env, HEADLESS: 'true' },
+      env: { ...localChildEnvironment(), HEADLESS: 'true' },
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     let completed = false;
@@ -510,49 +531,39 @@ export async function startLocalServer(
         json(response, 404, { error: 'Not found' });
         return;
       }
-      const headerToken = request.headers['x-telescope-token'];
-      const bearerToken =
-        request.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
-      const cookieToken = (request.headers.cookie ?? '')
-        .split(';')
-        .map(value => value.trim())
-        .find(value => value.startsWith(`${sessionCookie}=`))
-        ?.slice(sessionCookie.length + 1);
+      const hasHeader = directCredential(
+        request.headers['x-telescope-token'],
+        request.headers.authorization,
+      );
+      const hasSession = cookieCredential(request.headers.cookie);
       if (
         url.pathname === '/api/local/session' &&
         (method === 'GET' || method === 'POST')
       ) {
-        if (
-          loopback ||
-          sameToken(token, headerToken) ||
-          sameToken(token, bearerToken) ||
-          sameToken(token, cookieToken)
-        ) {
+        const validBootstrap =
+          method === 'POST' &&
+          bootstrap &&
+          Date.now() < bootstrap.expiresAt &&
+          sameToken(bootstrap.token, request.headers['x-telescope-bootstrap']);
+        if (validBootstrap) bootstrap = undefined;
+        if (hasHeader || hasSession || validBootstrap) {
           response.setHeader(
             'Set-Cookie',
-            `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/`,
+            `${sessionCookie}=${browserToken}; HttpOnly; SameSite=Strict; Path=/`,
           );
-          json(response, 200, { token, resultsDir: store.root });
+          json(response, 200, { token: browserToken, resultsDir: store.root });
         } else
           json(response, 401, {
             requiresToken: true,
-            error: 'Enter the token from the local server startup address',
+            error: 'Enter the configured local administrator token',
           });
         return;
       }
-      if (
-        !sameToken(token, headerToken) &&
-        !sameToken(token, bearerToken) &&
-        !sameToken(token, cookieToken)
-      ) {
+      if (!hasHeader && !hasSession) {
         json(response, 401, { error: 'Local session required' });
         return;
       }
-      if (
-        !['GET', 'HEAD'].includes(method) &&
-        !sameToken(token, headerToken) &&
-        !sameToken(token, bearerToken)
-      ) {
+      if (!['GET', 'HEAD'].includes(method) && !hasHeader) {
         json(response, 403, {
           error: 'Local session token required for this action',
         });
@@ -917,9 +928,18 @@ export async function startLocalServer(
     console.error(`Local server error: ${error.message}`);
     shutdown();
   });
-  const address = `http://${displayHost}:${port}/#token=${encodeURIComponent(token)}`;
+  const address = `${ownOrigin}/`;
   forwarder.start();
   console.log(`Telescope local: ${address}`);
   console.log(`Results directory: ${store.root}`);
-  if (options.open !== false) openLocalBrowser(address);
+  if (openBrowser) {
+    if (!token)
+      bootstrap = {
+        token: crypto.randomBytes(32).toString('hex'),
+        expiresAt: Date.now() + 120_000,
+      };
+    openLocalBrowser(
+      bootstrap ? `${address}#bootstrap=${bootstrap.token}` : address,
+    );
+  }
 }

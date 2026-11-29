@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@/generated/prisma/client';
 import type {
   AgentCommitGuard,
+  ResultVisibility,
   StoredArtifact,
   TestConfig,
   Tests,
@@ -59,14 +60,16 @@ export async function findTestIdByZipKey(prisma: PrismaClient, zipKey: string) {
     : null;
 }
 
-/** Get a committed result. Visibility is enforced at the request boundary. */
+/** Get a committed result, optionally scoped to an authorized visibility. */
 export async function getTestById(
   prisma: PrismaClient,
   testId: string,
+  visibility?: ResultVisibility,
 ): Promise<Tests | null> {
   const rows = await prisma.$queryRaw<Tests[]>`
     SELECT * FROM tests
     WHERE test_id = ${testId} AND publication_state = 'committed'
+      AND (${visibility ?? null} IS NULL OR visibility = ${visibility ?? null})
     LIMIT 1`;
   return rows[0] ? normalizeTest(rows[0]) : null;
 }
@@ -96,12 +99,17 @@ export async function getAllTests(
 }
 
 /** Read content review only for an artifact-complete capture. */
-export async function getTestRating(prisma: PrismaClient, testId: string) {
+export async function getTestRating(
+  prisma: PrismaClient,
+  testId: string,
+  visibility?: ResultVisibility,
+) {
   const rows = await prisma.$queryRaw<
     { content_rating: string; url: string }[]
   >`
     SELECT content_rating, url FROM tests
     WHERE test_id = ${testId} AND publication_state = 'committed'
+      AND (${visibility ?? null} IS NULL OR visibility = ${visibility ?? null})
     LIMIT 1`;
   return rows[0] ? { rating: rows[0].content_rating, url: rows[0].url } : null;
 }

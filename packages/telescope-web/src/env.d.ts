@@ -6,5 +6,6 @@ declare namespace App {
   interface Locals extends Runtime {
     prisma: import('@/generated/prisma/client').PrismaClient | null;
     isAdmin: boolean;
+    resultAccess?: import('@/lib/utils/resultAccess').ResultAccess;
   }
 }

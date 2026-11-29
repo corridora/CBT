@@ -30,15 +30,19 @@ The workspace saves definitions, jobs, captures, and delivery history in that
 directory. Closing the browser leaves a job running; reopening the same directory
 retains prior results. Each rerun creates a new capture. Saved definitions omit
 credentials/cookies and sensitive headers; captured request data keeps its normal
-Telescope contents. `--no-open` prints the address without opening the host browser.
+Telescope contents. The default loopback launch opens the browser with a
+one-time sign-in that expires after two minutes. The terminal prints the
+workspace address without credentials.
 
-The default listener is loopback. Container/private deployments can explicitly use
-`--host 0.0.0.0`; set a stable `TELESCOPE_LOCAL_TOKEN` (24–256 letters, digits,
-underscores, or hyphens) and allow intended hostnames with
-`TELESCOPE_ALLOWED_HOSTS`. Open the startup address containing the session token,
-or enter it on the workspace sign-in page. The token protects control requests and
-private media. Browser profiles and control metadata are kept under `.telescope/`
-and are excluded from exports.
+For `--no-open`, CI, containers, or a non-loopback listener, configure a stable
+`TELESCOPE_LOCAL_TOKEN` with 24–256 letters, digits, underscores, or hyphens.
+Container and private deployments can use `--host 0.0.0.0` and allow intended
+hostnames with `TELESCOPE_ALLOWED_HOSTS`. When a token is configured, enter it
+on the workspace sign-in page. API clients can pass it in the
+`X-Telescope-Token` header or as a bearer token. The browser uses a separate
+session credential that expires when the local service restarts. Browser
+profiles and control metadata are kept under `.telescope/` and are excluded
+from exports.
 
 CLI/API runs can use the same library with `--resultsDir`. `result.json` records
 capture identity, outcome, and artifact integrity; incomplete/dry/failed captures

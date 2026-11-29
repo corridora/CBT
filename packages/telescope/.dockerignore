@@ -8,6 +8,9 @@ results/
 coverage/
 recordings/
 tmp/
+**/.telescope
+**/agent-spool
+**/telescope-agent-spool
 
 # Build output
 dist/
@@ -32,5 +35,6 @@ tests/
 .dev.vars
 .dev.vars.*
 .npmrc
+**/*.token
 *.pem
 *.key

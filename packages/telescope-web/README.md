@@ -67,6 +67,8 @@ This should fill your created file with the raw SQLite for your changes.
 
 One thing to note is that telescope-web uses Workers AI for AI content review on uploads. Workers AI _always_ uses tokens that can incur costs, even in local/remote testing. AI content review is disabled locally by default. You can optionally enable AI content review (which may start costing money) by running the command `cp .dev.vars.example .dev.vars` and setting `ENABLE_AI_RATING=true`.
 
+When enabled, review uses captured text and screenshots. Each private result requires administrator approval from its result page before any capture is sent to Workers AI.
+
 ## Testing in Staging
 
 Staging allows you to test changes in a remote environment that isn't production. To deploy to staging, run `npm run deploy:staging`. This command will only work if you have permission to deploy to telescope-web's remote Worker.
@@ -87,17 +89,18 @@ Once successful, the deployed site can be found on [telescopetest.io](telescopet
 
 ## Forwarding uploaded ZIPs
 
-Forwarding keeps the locally saved result and sends an additional copy of the
-**exact original ZIP** to one administrator-configured URL. It is disabled by
-default. Original archives may contain entries ignored by the results renderer;
-forwarding does not sanitize or reconstruct them.
+Forwarding keeps the locally saved public result and sends an additional copy
+of its **exact original ZIP** to one administrator-configured URL. It requires
+explicit opt-in. Private hosted results stay on the receiving instance.
+Original archives may contain entries ignored by the results renderer;
+forwarding sends the archive unchanged.
 
-Apply migration `0005_upload_forwarding.sql` with the other application
-migrations. Configure `TELESCOPE_ADMIN_TOKEN` for the administration session, a
+Apply the application migrations before enabling forwarding. Configure
+`TELESCOPE_ADMIN_TOKEN` for the administration session, a
 stable `TELESCOPE_INSTANCE_ID` (8–128 letters, digits, `_` or `-`),
-`UPLOAD_FORWARD_URL`, and `UPLOAD_FORWARD_ENABLED=true`. The upload workflow must
-retain the original ZIP and call `scheduleForward()` before local publication;
-its worker only claims deliveries after the local result is committed.
+`UPLOAD_FORWARD_URL`, and `UPLOAD_FORWARD_ENABLED=true`. The upload workflow
+reserves spool capacity before storing the original ZIP. The Worker checks
+that the local result is public and committed before each delivery.
 
 `UPLOAD_FORWARD_LABEL` is the safe display name. `UPLOAD_FORWARD_MODE=http`
 accepts a 2xx response as HTTP acceptance, including asynchronous `202` replies;

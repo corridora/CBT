@@ -31,7 +31,6 @@ import {
 import {
   CaptureConfigSchema,
   IngestionError,
-  reviewStoredResult,
   sha256,
   validateInteractionMetrics,
 } from './resultStore';
@@ -551,10 +550,5 @@ export async function commitAgentTransfer(
     rating,
     options.commitGuard,
   );
-  if (env.ENABLE_AI_RATING === 'true' && env.AI) {
-    context.locals.cfContext.waitUntil(
-      reviewStoredResult(context, record.resultId),
-    );
-  }
   return receipt;
 }

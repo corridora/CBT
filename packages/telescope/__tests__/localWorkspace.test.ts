@@ -456,12 +456,37 @@ async function stopService(child: ChildProcess | undefined): Promise<void> {
   });
 }
 
+async function waitForLocalService(
+  child: ChildProcess,
+  base: string,
+  output: () => string,
+): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (true) {
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`Local service stopped during startup: ${output()}`);
+    try {
+      if (
+        (await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) })).ok
+      )
+        return;
+    } catch {
+      /* Wait only for the newly started HTTP listener. */
+    }
+    if (Date.now() >= deadline)
+      throw new Error(`Local service did not become ready: ${output()}`);
+    await delay(50);
+  }
+}
+
 describe('Local HTTP workspace without browser execution', () => {
   let child: ChildProcess | undefined;
   let directory: string;
   let base: string;
   let fixture: ReturnType<typeof captureFixture>;
   let cookie: string;
+  let browserToken: string;
+  let output = '';
   const token = crypto.randomBytes(32).toString('hex');
   const headers = { 'X-Telescope-Token': token };
 
@@ -478,14 +503,13 @@ describe('Local HTTP workspace without browser execution', () => {
     const port = await availablePort();
     base = `http://127.0.0.1:${port}`;
     const cli = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url));
-    let output = '';
     child = spawn(
       process.execPath,
       [
         cli,
         'local',
         '--host',
-        '0.0.0.0',
+        '127.0.0.1',
         '--port',
         String(port),
         '--resultsDir',
@@ -512,26 +536,11 @@ describe('Local HTTP workspace without browser execution', () => {
     child.stderr?.on('data', (chunk: Buffer) => {
       output = `${output}${chunk.toString()}`.slice(-16_000);
     });
-    const deadline = Date.now() + 20_000;
-    while (true) {
-      if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(`Local service stopped during startup: ${output}`);
-      try {
-        if (
-          (await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) }))
-            .ok
-        )
-          break;
-      } catch {
-        /* Wait only for the newly started HTTP listener. */
-      }
-      if (Date.now() >= deadline)
-        throw new Error(`Local service did not become ready: ${output}`);
-      await delay(50);
-    }
+    await waitForLocalService(child, base, () => output);
     const session = await fetch(`${base}/api/local/session`, { headers });
     expect(session.status).toBe(200);
     cookie = session.headers.get('set-cookie')!.split(';')[0];
+    ({ token: browserToken } = await session.json());
   }, 30_000);
 
   afterAll(async () => {
@@ -539,12 +548,24 @@ describe('Local HTTP workspace without browser execution', () => {
     if (directory) fs.rmSync(directory, { recursive: true, force: true });
   }, 15_000);
 
-  it('requires the entry token on a non-loopback listener and keeps it out of public HTML', async () => {
-    const session = await fetch(`${base}/api/local/session`);
-    expect(session.status).toBe(401);
-    expect(await session.json()).toMatchObject({ requiresToken: true });
+  it('requires configured authentication on a loopback listener', async () => {
+    for (const method of ['GET', 'POST']) {
+      const session = await fetch(`${base}/api/local/session`, { method });
+      expect(session.status).toBe(401);
+      expect(session.headers.get('set-cookie')).toBeNull();
+      expect(await session.json()).toMatchObject({ requiresToken: true });
+    }
     const unauthenticated = await fetch(`${base}/api/local/results`);
     expect(unauthenticated.status).toBe(401);
+  });
+
+  it('keeps the configured credential out of startup output, browser sessions, and HTML', async () => {
+    expect(output).toContain(`Telescope local: ${base}/`);
+    expect(output).not.toContain(token);
+    expect(output).not.toContain('#token=');
+    expect(browserToken).toMatch(/^[a-f\d]{64}$/);
+    expect(browserToken).not.toBe(token);
+    expect(cookie).not.toContain(token);
     const page = await fetch(base);
     expect(page.status).toBe(200);
     expect(await page.text()).not.toContain(token);
@@ -581,7 +602,7 @@ describe('Local HTTP workspace without browser execution', () => {
     expect(crossSite.status).toBe(403);
   });
 
-  it('allows cookie reads but requires a token header for a definition mutation', async () => {
+  it('allows cookie reads and requires an explicit credential for a definition mutation', async () => {
     const reads = await fetch(`${base}/api/local/results`, {
       headers: { Cookie: cookie },
     });
@@ -602,7 +623,11 @@ describe('Local HTTP workspace without browser execution', () => {
     expect(rejected.status).toBe(403);
     const accepted = await fetch(`${base}/api/local/definitions`, {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json', Origin: base },
+      headers: {
+        'X-Telescope-Token': browserToken,
+        'Content-Type': 'application/json',
+        Origin: base,
+      },
       body,
     });
     expect(accepted.status).toBe(201);
@@ -666,3 +691,75 @@ describe('Local HTTP workspace without browser execution', () => {
     });
   });
 });
+
+it.skipIf(process.platform === 'win32')(
+  'opens a desktop session with a credential usable only once for sign-in',
+  async () => {
+    const directory = temporaryDirectory();
+    const browserAddress = path.join(directory, 'browser-address');
+    const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+    fs.writeFileSync(
+      path.join(directory, opener),
+      '#!/bin/sh\nprintf \'%s\\n\' "$1" > "$TELESCOPE_TEST_BROWSER_ADDRESS"\n',
+      { mode: 0o700 },
+    );
+    const port = await availablePort();
+    const base = `http://127.0.0.1:${port}`;
+    const cli = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: directory + path.delimiter + process.env.PATH,
+      TELESCOPE_TEST_BROWSER_ADDRESS: browserAddress,
+      UPLOAD_FORWARD_URL: '',
+    };
+    delete env.CI;
+    delete env.RUNNING_IN_DOCKER;
+    delete env.TELESCOPE_LOCAL_TOKEN;
+    const child = spawn(
+      process.execPath,
+      [cli, 'local', '--port', String(port), '--resultsDir', directory],
+      { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let output = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    try {
+      await waitForLocalService(child, base, () => output);
+      const deadline = Date.now() + 3000;
+      while (!fs.existsSync(browserAddress) && Date.now() < deadline)
+        await delay(50);
+      const opened = new URL(fs.readFileSync(browserAddress, 'utf8').trim());
+      expect(opened.origin).toBe(base);
+      const bootstrap = new URLSearchParams(opened.hash.slice(1)).get(
+        'bootstrap',
+      );
+      expect(bootstrap).toMatch(/^[a-f\d]{64}$/);
+      expect(output).not.toContain(bootstrap);
+      const headers = { 'X-Telescope-Bootstrap': bootstrap! };
+      expect(
+        (await fetch(`${base}/api/local/session`, { headers })).status,
+      ).toBe(401);
+      expect(
+        (
+          await fetch(`${base}/api/local/definitions`, {
+            method: 'POST',
+            headers,
+          })
+        ).status,
+      ).toBe(401);
+      const signIn = () =>
+        fetch(`${base}/api/local/session`, { method: 'POST', headers });
+      const session = await signIn();
+      expect(session.status).toBe(200);
+      expect(await session.json()).not.toMatchObject({ token: bootstrap });
+      expect((await signIn()).status).toBe(401);
+    } finally {
+      await stopService(child);
+    }
+  },
+  30_000,
+);

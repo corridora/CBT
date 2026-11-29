@@ -20,6 +20,7 @@ model tests {
   content_rating String  @default("unknown")
   publication_state String @default("committed")
   visibility String @default("public")
+  private_review_approved_at Int?
   execution_status String @default("unknown")
   run_type String @default("single")
   step_count Int @default(1)
@@ -129,6 +130,7 @@ model upload_forward_deliveries {
   receipt_json       String?
   terminal_at        BigInt?
   archive_deleted_at BigInt?
+  archive_delete_started_at BigInt?
   cancel_requested   Int @default(0)
 
   @@unique([test_id, config_version])

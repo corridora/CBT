@@ -27,7 +27,7 @@ import {
   getTestById,
   renewIngestion,
 } from '@/lib/repositories/testRepository';
-import { rateUrlContent } from '@/lib/ai/ai-content-rater';
+import { rateCapturedContent } from '@/lib/ai/ai-content-rater';
 import { generateTestId } from '@/lib/utils/testId';
 import {
   inspectZipArchive,
@@ -48,7 +48,11 @@ export interface IngestOptions {
   visibility?: ResultVisibility;
   resultId?: string;
   coreTestId?: string;
-  retainOriginal?: boolean;
+  reserveOriginal?: (
+    receipt: Pick<IngestResult, 'testId' | 'zipKey' | 'contentRating'>,
+    size: number,
+    ingestionToken: string,
+  ) => Promise<string | undefined>;
   beforeCommit?: (receipt: IngestResult) => Promise<void>;
   commitGuard?: AgentCommitGuard;
 }
@@ -402,6 +406,16 @@ export async function ingestResultArchive(
   ) {
     throw new IngestionError('Archive already exists', 409);
   }
+  if (
+    existing &&
+    options.visibility === 'private' &&
+    existing.visibility !== 'private'
+  ) {
+    throw new IngestionError(
+      'Archive already exists with different visibility',
+      409,
+    );
+  }
   if (existing?.publicationState === 'committed') {
     const row = await getTestById(prisma, existing.testId);
     return {
@@ -455,16 +469,13 @@ export async function ingestResultArchive(
     );
   }
   const ratingEnabled = env.ENABLE_AI_RATING === 'true';
+  const visibility = existing?.visibility ?? options.visibility ?? 'public';
   const receipt: IngestResult = {
     testId,
     zipKey,
     contentRating: ratingEnabled ? ContentRating.UNKNOWN : ContentRating.SAFE,
     duplicate: false,
     publicationState: 'committed',
-    originalZipKey: options.retainOriginal
-      ? `_private/uploads/${testId}/${zipKey}.zip`
-      : undefined,
-    originalZipSize: options.retainOriginal ? archive.byteLength : undefined,
     files: parsed.descriptors,
   };
   try {
@@ -486,12 +497,21 @@ export async function ingestResultArchive(
         customMetadata: { sha256: parsed.descriptors[filename].sha256 },
       });
     }
-    if (receipt.originalZipKey) {
+    if (visibility === 'public' && options.reserveOriginal) {
       await renew();
-      await env.RESULTS_BUCKET.put(receipt.originalZipKey, archive, {
-        httpMetadata: { contentType: 'application/zip' },
-        customMetadata: { sha256: zipKey },
-      });
+      const key = await options.reserveOriginal(
+        receipt,
+        archive.byteLength,
+        token,
+      );
+      if (key) {
+        await renew();
+        await env.RESULTS_BUCKET.put(key, archive, {
+          httpMetadata: { contentType: 'application/zip' },
+          customMetadata: { sha256: zipKey },
+        });
+        receipt.originalZipKey = key;
+      }
     }
     await renew();
     await options.beforeCommit?.(receipt);
@@ -510,73 +530,67 @@ export async function ingestResultArchive(
     );
     throw error;
   }
-  if (ratingEnabled && env.AI) {
-    context.locals.cfContext.waitUntil(reviewStoredResult(context, testId));
+  if (visibility === 'public' && ratingEnabled && env.AI) {
+    context.locals.cfContext.waitUntil(reviewStoredResult(testId));
   }
   return receipt;
 }
 
-/** Re-run persisted content review after a restart or an interrupted review request. */
-export async function reviewStoredResult(
-  _context: APIContext,
-  testId: string,
-): Promise<void> {
-  await reviewCapturedResult(testId);
-}
+const REVIEW_ELIGIBLE = `publication_state = 'committed'
+  AND (visibility = 'public' OR (visibility = 'private' AND private_review_approved_at IS NOT NULL))`;
 
-async function reviewCapturedResult(
+/** Claim review before reading any artifacts or sending them to Workers AI. */
+export async function reviewStoredResult(
   testId: string,
   bindings: typeof env = env,
 ): Promise<void> {
   if (bindings.ENABLE_AI_RATING !== 'true' || !bindings.AI) return;
-  const row = await bindings.TELESCOPE_DB.prepare(
-    "SELECT test_id FROM tests WHERE test_id = ? AND publication_state = 'committed'",
+  const claim = await bindings.TELESCOPE_DB.prepare(
+    `UPDATE tests SET content_rating = 'in_progress', updated_at = unixepoch()
+     WHERE test_id = ? AND ${REVIEW_ELIGIBLE}
+       AND (content_rating = 'unknown' OR
+         (content_rating = 'in_progress' AND COALESCE(updated_at, 0) < unixepoch() - 600))
+     RETURNING updated_at`,
   )
     .bind(testId)
-    .first();
-  if (!row) return;
+    .first<{ updated_at: number }>();
+  if (!claim) return;
   const setRating = async (rating: ContentRating) => {
     await bindings.TELESCOPE_DB.prepare(
-      "UPDATE tests SET content_rating = ?, updated_at = unixepoch() WHERE test_id = ? AND publication_state = 'committed'",
+      `UPDATE tests SET content_rating = ?, updated_at = unixepoch()
+       WHERE test_id = ? AND content_rating = 'in_progress' AND updated_at = ? AND ${REVIEW_ELIGIBLE}`,
     )
-      .bind(rating, testId)
+      .bind(rating, testId, claim.updated_at)
       .run();
   };
-  await setRating(ContentRating.IN_PROGRESS);
   try {
     const store = createResultStore(bindings.RESULTS_BUCKET);
-    const configObject = await store.get(testId, 'config.json');
-    if (!configObject) throw new Error('Missing capture config');
-    const config = CaptureConfigSchema.parse(await configObject.json());
     const scenarioObject = await store.get(testId, 'scenario.json');
     const scenario = scenarioObject
       ? ScenarioManifestSchema.parse(await scenarioObject.json())
       : undefined;
-    const captures = scenario
+    const artifactBases = scenario
       ? scenario.steps
           .filter(
             step => step.status !== 'skipped' && step.status !== 'pending',
           )
-          .map(step => ({
-            base: `${step.artifactBase}/`,
-            url: step.endingUrl ?? step.startingUrl ?? config.url,
-          }))
-      : [{ base: '', url: config.url }];
-    let finalRating = ContentRating.SAFE;
-    if (captures.length === 0) finalRating = ContentRating.UNKNOWN;
-    for (const capture of captures) {
-      const metrics = await store.get(testId, `${capture.base}metrics.json`);
+          .map(step => `${step.artifactBase}/`)
+      : [''];
+    let finalRating = artifactBases.length
+      ? ContentRating.SAFE
+      : ContentRating.UNKNOWN;
+    for (const artifactBase of artifactBases) {
+      const metrics = await store.get(testId, `${artifactBase}metrics.json`);
       const screenshot = await store.get(
         testId,
-        `${capture.base}screenshot.png`,
+        `${artifactBase}screenshot.png`,
       );
       if (!metrics && !screenshot) {
         finalRating = ContentRating.UNKNOWN;
         break;
       }
-      const rating = await rateUrlContent(
+      const rating = await rateCapturedContent(
         bindings.AI,
-        capture.url,
         metrics ? new Uint8Array(await metrics.arrayBuffer()) : undefined,
         screenshot ? new Uint8Array(await screenshot.arrayBuffer()) : undefined,
       );
@@ -603,11 +617,11 @@ export async function maintainStoredResults(
   ).run();
   if (bindings.ENABLE_AI_RATING !== 'true' || !bindings.AI) return;
   const pending = await bindings.TELESCOPE_DB.prepare(
-    `SELECT test_id FROM tests WHERE publication_state = 'committed'
-      AND content_rating IN ('unknown', 'in_progress')
-      AND COALESCE(updated_at, 0) < unixepoch() - 60
+    `SELECT test_id FROM tests WHERE ${REVIEW_ELIGIBLE}
+      AND ((content_rating = 'unknown' AND COALESCE(updated_at, 0) < unixepoch() - 60) OR
+        (content_rating = 'in_progress' AND COALESCE(updated_at, 0) < unixepoch() - 600))
      ORDER BY updated_at LIMIT 2`,
   ).all<{ test_id: string }>();
   for (const result of pending.results)
-    await reviewCapturedResult(result.test_id, bindings);
+    await reviewStoredResult(result.test_id, bindings);
 }

@@ -27,16 +27,6 @@ export interface ForwardingConfiguration {
   requireReview: boolean;
 }
 
-/** The subset of the ingestion receipt required by the forwarding outbox. */
-export interface ForwardUploadReceipt {
-  testId: string;
-  zipKey: string;
-  contentRating: string;
-  duplicate: boolean;
-  originalZipKey?: string;
-  originalZipSize?: number;
-}
-
 export interface ForwardMetadata {
   source: string;
   name?: string;
@@ -78,6 +68,7 @@ export interface ForwardingDeliveryRow {
   receipt_json: string | null;
   terminal_at: number | null;
   archive_deleted_at: number | null;
+  archive_delete_started_at: number | null;
   cancel_requested: number;
 }
 

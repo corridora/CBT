@@ -31,7 +31,7 @@
     </header>
     <main>
       <div id="notice" class="notice" role="status" hidden></div>
-      <section id="session-gate" class="panel" style="max-width:560px;margin:40px auto" hidden aria-labelledby="session-title"><h1 id="session-title">Open this workspace</h1><p class="muted">Use the session token from Telescope's startup address to access this workspace.</p><form id="session-form"><label>Session token<input id="session-token" type="password" autocomplete="off" required /></label><div class="actions" style="margin-top:20px"><button class="button primary" type="submit">Open workspace</button></div></form></section>
+      <section id="session-gate" class="panel" style="max-width:560px;margin:40px auto" hidden aria-labelledby="session-title"><h1 id="session-title">Open this workspace</h1><p class="muted">Enter the administrator token configured for this workspace.</p><form id="session-form"><label>Administrator token<input id="session-token" type="password" autocomplete="off" required /></label><div class="actions" style="margin-top:20px"><button class="button primary" type="submit">Open workspace</button></div></form></section>
       <section id="page-run" aria-labelledby="run-title">
         <div class="page-head"><div><h1 id="run-title">Run a performance test</h1><p class="muted">Use a real browser. Keep the results on this machine.</p></div></div>
         <div class="run-layout">
@@ -76,9 +76,9 @@
         'use strict';
         const $ = selector => document.querySelector(selector);
         const state = { token: '', authenticated: false, scripts: [], scriptHash: '', results: [], definitions: [], jobs: [], page: 'run', resultPage: 1, definitionId: null, requestId: null, loadingJobs: false, currentResult: null, renderGeneration: 0 };
-        const fragmentToken = location.hash.startsWith('#token=') ? new URLSearchParams(location.hash.slice(1)).get('token') : null;
-        try { state.token = fragmentToken || sessionStorage.getItem('telescope-session') || ''; } catch { state.token = fragmentToken || ''; }
-        if (fragmentToken) history.replaceState(null, '', location.pathname + location.search + '#run');
+        let bootstrap = new URLSearchParams(location.hash.slice(1)).get('bootstrap');
+        if (bootstrap || location.hash.startsWith('#token=')) history.replaceState(null, '', location.pathname + location.search + '#run');
+        try { state.token = sessionStorage.getItem('telescope-session') || ''; } catch {}
         const activeStatuses = new Set(['queued', 'claimed', 'running', 'finalizing']);
         const form = $('#run-form');
         const node = (tag, className, text) => { const value = document.createElement(tag); if (className) value.className = className; if (text !== undefined && text !== null) value.textContent = String(text); return value; };
@@ -93,7 +93,7 @@
         const artifact = (id, path) => '/api/local/artifacts/' + encodeURIComponent(id) + '/' + String(path).split('/').map(encodeURIComponent).join('/');
         function notice(message, kind = '') { const target = $('#notice'); target.textContent = message; target.className = 'notice ' + kind; target.hidden = !message; }
         function showError(error) { notice(error instanceof Error ? error.message : String(error), 'error'); }
-        async function api(path, options = {}) { const headers = new Headers(options.headers || {}); if (state.token) headers.set('X-Telescope-Token', state.token); let body = options.body; if (body && !(body instanceof FormData)) { headers.set('Content-Type', 'application/json'); body = JSON.stringify(body); } const response = await fetch('/api/local' + path, { ...options, body, headers, credentials: 'same-origin' }); const type = response.headers.get('content-type') || ''; const result = type.includes('json') ? await response.json() : { error: await response.text() }; if (!response.ok) throw new Error(result.error || result.message || 'Request failed (' + response.status + ')'); return result; }
+        async function api(path, options = {}) { const headers = new Headers(options.headers || {}); if (state.token && !headers.has('X-Telescope-Token')) headers.set('X-Telescope-Token', state.token); let body = options.body; if (body && !(body instanceof FormData)) { headers.set('Content-Type', 'application/json'); body = JSON.stringify(body); } const response = await fetch('/api/local' + path, { ...options, body, headers, credentials: 'same-origin' }); const type = response.headers.get('content-type') || ''; const result = type.includes('json') ? await response.json() : { error: await response.text() }; if (!response.ok) throw new Error(result.error || result.message || 'Request failed (' + response.status + ')'); return result; }
         function showPage(page) { state.page = page; for (const name of ['run', 'history', 'saved', 'result', 'forwarding']) $('#page-' + name).hidden = name !== page; document.querySelectorAll('nav button').forEach(button => { if (button.dataset.page === page || page === 'result' && button.dataset.page === 'history') button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); }); }
         function go(page) { if (location.hash.slice(1) === page) route().catch(showError); else location.hash = page; }
         async function route() { const raw = location.hash.slice(1) || 'run'; const match = raw.match(/^result\/([^?]+)(?:\?(.*))?$/); if (match) { showPage('result'); await loadResult(decodeURIComponent(match[1]), new URLSearchParams(match[2] || '').get('step')); return; } const page = ['run', 'history', 'saved', 'forwarding'].includes(raw) ? raw : 'run'; showPage(page); if (page === 'history') await loadResults(); if (page === 'saved') await loadDefinitions(); if (page === 'forwarding') await loadForwarding(); }
@@ -183,8 +183,21 @@
         $('#refresh-results').addEventListener('click', () => loadResults().then(() => notice('Results refreshed.', 'success')).catch(showError));
         for (const name of ['result-search', 'result-status']) $('#' + name).addEventListener(name === 'result-search' ? 'input' : 'change', () => { state.resultPage = 1; renderResults(); });
         $('#import-file').addEventListener('change', async event => { const file = event.target.files?.[0]; if (!file) return; const data = new FormData(); data.append('file', file); notice('Importing ' + file.name + '…'); try { const result = await api('/import', { method: 'POST', body: data }); await loadResults(); const id = result.testId || result.result?.testId || result.summary?.testId; notice(result.duplicate ? 'This capture is already in your library.' : 'Result imported.', 'success'); if (id) go('result/' + encodeURIComponent(id)); else go('history'); } catch (error) { showError(error); } finally { event.target.value = ''; } });
-        async function openSession() { const session = await api('/session'); if (session.requiresToken) { state.authenticated = false; for (const name of ['run', 'history', 'saved', 'result', 'forwarding']) $('#page-' + name).hidden = true; $('#session-gate').hidden = false; $('#session-token').focus(); return; } if (session.token) state.token = session.token; await api('/session', { method: 'POST' }); state.authenticated = true; $('#session-gate').hidden = true; try { sessionStorage.setItem('telescope-session', state.token); } catch {} await Promise.all([loadJobs(), loadResults(), loadDefinitions(), loadScripts(), loadForwardingStatus()]); await route(); }
-        $('#session-form').addEventListener('submit', async event => { event.preventDefault(); state.token = $('#session-token').value.trim(); try { await openSession(); if (state.authenticated) { $('#session-token').value = ''; notice(''); } } catch (error) { showError(error); } });
+        async function openSession(credential = '') {
+          const headers = {};
+          if (bootstrap) headers['X-Telescope-Bootstrap'] = bootstrap;
+          if (credential) headers['X-Telescope-Token'] = credential;
+          const sessionRequest = api('/session', { method: 'POST', headers });
+          bootstrap = null;
+          const session = await sessionRequest;
+          state.token = session.token;
+          state.authenticated = true;
+          $('#session-gate').hidden = true;
+          try { sessionStorage.setItem('telescope-session', state.token); } catch {}
+          await Promise.all([loadJobs(), loadResults(), loadDefinitions(), loadScripts(), loadForwardingStatus()]);
+          await route();
+        }
+        $('#session-form').addEventListener('submit', async event => { event.preventDefault(); try { await openSession($('#session-token').value.trim()); $('#session-token').value = ''; notice(''); } catch (error) { showError(error); } });
         window.addEventListener('hashchange', () => { if (state.authenticated) route().catch(showError); });
         document.addEventListener('visibilitychange', () => { if (state.authenticated && !document.hidden) loadJobs().catch(showError); });
         setInterval(() => { if (state.authenticated && !document.hidden) loadJobs().catch(() => {}); }, 1800);

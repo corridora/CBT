@@ -14,64 +14,32 @@ function extractTextFromMetrics(metricsBytes: Uint8Array): string {
       parts.push(lcp.element.outerHTML.replace(/<[^>]+>/g, ' ').trim());
     }
   }
-  if (metricsJson.navigationTiming?.name) {
-    parts.push(metricsJson.navigationTiming.name);
-  }
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-// helper to scrape text from url
-async function scrapeUrl(url: string): Promise<string> {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': 'TelescopetestBot/1.0' },
-    signal: AbortSignal.timeout(10_000),
-  });
-  const html = await response.text();
-  return html;
-}
-
-export async function rateUrlContent(
+/** Classify the supplied capture without making a new request to its target. */
+export async function rateCapturedContent(
   ai: Ai,
-  url: string,
   metricsBytes: Uint8Array | undefined,
   screenshotBytes: Uint8Array | undefined,
 ): Promise<ContentRating> {
-  // first check text with llama-guard-3-8b
-  // combine metrics LCP text with whatever static HTML scraping can get
   if (metricsBytes) {
     try {
-      const [metricsText, scrapedText] = await Promise.allSettled([
-        Promise.resolve(extractTextFromMetrics(metricsBytes)),
-        scrapeUrl(url),
-      ]);
-      const combined = [
-        metricsText.status === 'fulfilled' ? metricsText.value : '',
-        scrapedText.status === 'fulfilled' ? scrapedText.value : '',
-      ]
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 100000);
-      // console.log('pageText: ', combined);
-      if (combined) {
+      const text = extractTextFromMetrics(metricsBytes).slice(0, 100_000);
+      if (text) {
         const textResult = await ai.run('@cf/meta/llama-guard-3-8b', {
-          messages: [{ role: 'user', content: combined }],
+          messages: [{ role: 'user', content: text }],
           temperature: 0,
           response_format: { type: 'json_object' },
         });
         const textRating = (
           textResult as { response: { safe: boolean; categories: string[] } }
         ).response;
-        console.log(
-          'ai-content-rater text result: ',
-          JSON.stringify(textRating),
-        );
         if (textRating?.safe === false) return ContentRating.UNSAFE;
-        // safe === false means at least one S1–S14 category was flagged
-        // unsafe categories: https://huggingface.co/meta-llama/Llama-Guard-3-8B
+        if (textRating?.safe !== true) return ContentRating.UNKNOWN;
       }
-    } catch (e) {
-      console.log('ERROR in text context check: ', e);
+    } catch {
+      return ContentRating.UNKNOWN;
     }
   }
   // then check screenshot with llama-3.2-11b-vision-instruct
@@ -117,11 +85,10 @@ export async function rateUrlContent(
         ?.trim()
         .toUpperCase()
         .replace(/[^A-Z]/g, '');
-      console.log('ai-content-rater image result: ', visionRating);
       if (visionRating === 'UNSAFE') return ContentRating.UNSAFE;
       if (visionRating === 'SAFE') return ContentRating.SAFE;
-    } catch (e) {
-      console.log('ERROR in vision check: ', e);
+    } catch {
+      return ContentRating.UNKNOWN;
     }
   }
   // if didn't already return SAFE, default to returning UNSAFE

@@ -60,14 +60,28 @@ import type {
   RunStatus,
   ResultManifest,
 } from './types.js';
-import type { BrowserContext, Page, Route, Request } from 'playwright';
+import type {
+  BrowserContext,
+  BrowserType,
+  Page,
+  Route,
+  Request,
+} from 'playwright';
 import { delayUsingFulfill, delayUsingContinue } from './delay.js';
 import { runBaselinePipeline } from './baseline.js';
 import { BrowserConfig } from './browsers.js';
 import { acquireExecutionLease } from './executionLease.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
+import {
+  isAllowedBrowserURL,
+  startAgentBrowserProxy,
+} from './agentBrowserProxy.js';
+import type { AgentBrowserProxy } from './agentBrowserProxy.js';
 
 const TELESCOPE_ID_HEADER = 'x-telescope-id';
+type BrowserLaunchOptions = Parameters<
+  BrowserType['launchPersistentContext']
+>[1];
 
 class TestRunner {
   args: string[] = [];
@@ -94,6 +108,7 @@ class TestRunner {
   readonly resultsRoot: string;
   private readonly startedAt = new Date().toISOString();
   private closeContextPromise?: Promise<void>;
+  private browserProxy?: AgentBrowserProxy;
   private throttlingStarted = false;
   private releaseExecutionLease?: () => Promise<void>;
 
@@ -153,23 +168,11 @@ class TestRunner {
   /** Applies an agent operator's hostname policy to every browser destination. */
   isAllowedURL(value: string): boolean {
     if (!this.options.allowedHosts) return true;
-    let target: URL;
     try {
-      target = new URL(value);
+      return isAllowedBrowserURL(new URL(value), this.options.allowedHosts);
     } catch {
       return false;
     }
-    if (!['http:', 'https:', 'ws:', 'wss:'].includes(target.protocol))
-      return false;
-    const hostname = target.hostname.toLowerCase().replace(/\.$/, '');
-    return this.options.allowedHosts.some(entry => {
-      const allowed = entry.toLowerCase().replace(/\.$/, '');
-      if (allowed.startsWith('*.')) {
-        const suffix = allowed.slice(1);
-        return hostname.endsWith(suffix) && hostname.length > suffix.length;
-      }
-      return hostname === allowed;
-    });
   }
 
   /**
@@ -323,13 +326,56 @@ class TestRunner {
     }
 
     const engine = this.selectedBrowser.engine;
-    const browserType = playwright[engine];
+    const allowedHosts = this.options.allowedHosts;
+    let managedOptions: BrowserLaunchOptions;
+    if (allowedHosts) {
+      if (engine !== 'chromium') {
+        throw new Error('Managed agent jobs require a Chromium browser');
+      }
+      if (!this.isAllowedURL(this.testURL)) {
+        throw new Error('Target hostname is not permitted by this agent');
+      }
+      if (
+        this.options.args?.length ||
+        Object.keys(this.options.overrideHost ?? {}).length ||
+        Object.keys(this.options.headers ?? {}).some(name =>
+          /^(?:host$|proxy-)/i.test(name.trim()),
+        )
+      ) {
+        throw new Error(
+          'Managed agent jobs cannot override browser networking',
+        );
+      }
+      this.browserProxy = await startAgentBrowserProxy(allowedHosts);
+      managedOptions = {
+        proxy: { server: this.browserProxy.server, bypass: '<-loopback>' },
+        args: [
+          ...(this.selectedBrowser.args ?? []).filter(
+            arg => !arg.startsWith('--remote-debugging-port='),
+          ),
+          '--disable-quic',
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
+        serviceWorkers: 'block',
+      };
+    }
 
+    try {
+      return await this.launchConfiguredBrowser(managedOptions);
+    } catch (error) {
+      await this.closeBrowserProxy().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async launchConfiguredBrowser(
+    managedOptions: BrowserLaunchOptions,
+  ): Promise<BrowserContext> {
+    const browserType = playwright[this.selectedBrowser.engine];
     if (this.options.agentExtra) {
       const simpleOptions: SimplifiedBrowserConfigOptions = {
-        args: this.selectedBrowser.args
-          ? [...this.selectedBrowser.args]
-          : undefined,
+        args: [...(managedOptions?.args ?? this.selectedBrowser.args ?? [])],
         channel: this.selectedBrowser.channel,
         engine: this.selectedBrowser.engine,
         firefoxUserPrefs: this.selectedBrowser.firefoxUserPrefs,
@@ -347,6 +393,7 @@ class TestRunner {
 
       const tmpbrowser = await browserType.launch({
         ...simpleOptions,
+        proxy: managedOptions?.proxy,
         timeout: this.options.timeout ?? DEFAULT_OPTIONS.timeout,
       } as Parameters<typeof browserType.launchPersistentContext>[1]);
       try {
@@ -370,9 +417,7 @@ class TestRunner {
       {
         ...this.selectedBrowser,
         timeout: this.options.timeout ?? DEFAULT_OPTIONS.timeout,
-        ...(this.options.allowedHosts
-          ? { serviceWorkers: 'block' as const }
-          : {}),
+        ...managedOptions,
       } as Parameters<typeof browserType.launchPersistentContext>[1],
     );
     this.browserInstance = browser;
@@ -471,9 +516,6 @@ class TestRunner {
    */
   async prepareContext(context: BrowserContext): Promise<void> {
     if (this.options.allowedHosts) {
-      if (!this.isAllowedURL(this.testURL)) {
-        throw new Error('Target hostname is not permitted by this agent');
-      }
       await context.route('**/*', async route => {
         if (!this.isAllowedURL(route.request().url())) {
           await route.abort('blockedbyclient');
@@ -572,7 +614,9 @@ class TestRunner {
     if (this.closeContextPromise) return this.closeContextPromise;
     const context = this.browserInstance;
     if (!context) return;
-    this.closeContextPromise = context.close();
+    this.closeContextPromise = context
+      .close()
+      .finally(() => this.closeBrowserProxy());
     try {
       await this.closeContextPromise;
       if (this.browserInstance === context) this.browserInstance = null;
@@ -580,6 +624,12 @@ class TestRunner {
       this.closeContextPromise = undefined;
       throw error;
     }
+  }
+
+  private async closeBrowserProxy(): Promise<void> {
+    const proxy = this.browserProxy;
+    this.browserProxy = undefined;
+    await proxy?.close();
   }
 
   /**
@@ -866,6 +916,7 @@ class TestRunner {
    */
   async saveConfig(): Promise<void> {
     const options = { ...this.options };
+    delete options.allowedHosts;
     delete options.signal;
     delete options.onProgress;
     const config: SavedConfig = {

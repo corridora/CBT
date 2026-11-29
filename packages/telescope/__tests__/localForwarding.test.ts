@@ -167,6 +167,42 @@ describe('Local ZIP forwarding', () => {
     );
   }
 
+  it.each([undefined, '', 'false', 'TRUE', '1'])(
+    'keeps local imports unqueued with forwarding flag %s',
+    async enabled => {
+      vi.stubEnv('UPLOAD_FORWARD_ENABLED', enabled);
+      const { bytes, testId } = archive();
+
+      expect(importWithForwarding(bytes)).toEqual({ testId, duplicate: false });
+      expect(forwarder.status()).toMatchObject({
+        enabled: false,
+        destinationLabel: null,
+      });
+      expect(forwarder.list(testId)).toEqual([]);
+      expect((await forwarder.process()).claimed).toBe(0);
+      expect(received).toHaveLength(0);
+    },
+  );
+
+  it('pauses retained deliveries when forwarding opt-in is removed', async () => {
+    const { bytes, testId } = archive();
+    importWithForwarding(bytes);
+    const [{ deliveryId }] = forwarder.list(testId);
+
+    vi.stubEnv('UPLOAD_FORWARD_ENABLED', undefined);
+    expect((await forwarder.process()).claimed).toBe(0);
+    expect(forwarder.list(testId)[0].state).toBe('paused');
+    await expect(forwarder.control(deliveryId, 'resume')).rejects.toThrow(
+      'Restore and enable the original destination configuration first',
+    );
+    expect(received).toHaveLength(0);
+
+    vi.stubEnv('UPLOAD_FORWARD_ENABLED', 'true');
+    await forwarder.control(deliveryId, 'resume');
+    expect((await forwarder.process()).accepted).toBe(1);
+    expect(received).toHaveLength(1);
+  });
+
   it('posts exact original ZIP bytes and metadata while retaining an independent local result', async () => {
     vi.stubEnv('UPLOAD_FORWARD_BEARER_TOKEN', 'receiver-only-secret');
     const { bytes, testId } = archive();

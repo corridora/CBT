@@ -4,17 +4,17 @@ import { Zip, ZipPassThrough } from 'fflate';
 import type { APIRoute } from 'astro';
 import { ContentRating } from '@/lib/types/tests';
 import { checkTestRating } from '@/lib/utils/contentRatingCache';
-import { isValidTestId } from '@/lib/utils/security';
+import { getResultAccess, resultNotAvailable } from '@/lib/utils/resultAccess';
 import { createResultStore } from '@/lib/storage/resultStore';
 
 /** Streams a portable archive without buffering all videos and artifacts in memory. */
 export const GET: APIRoute = async context => {
-  const { testId } = context.params;
-  if (!testId || !isValidTestId(testId))
-    return new Response('Invalid test ID', { status: 400 });
+  const access = getResultAccess(context);
+  if (!access) return resultNotAvailable();
+  const { testId } = access;
   if (
     env.ENABLE_AI_RATING === 'true' &&
-    (await checkTestRating(context, testId)) !== ContentRating.SAFE
+    (await checkTestRating(context, access)) !== ContentRating.SAFE
   ) {
     return new Response('Test file not available', { status: 404 });
   }

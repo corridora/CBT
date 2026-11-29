@@ -1,8 +1,9 @@
 # Telescope Docker runtime
 
-Build with the repository root as the Docker context. The package-directory
-`.dockerignore` does not protect a root context; the root `.dockerignore`
-excludes host dependencies, captures, generated output, and local credentials.
+Build with the repository root as the Docker context. The root `.dockerignore`
+allows only the inputs for the Telescope image and excludes local agent token
+files, spools, and workspace data. Store agent credentials outside the
+repository and mount credentials and spools at runtime.
 
 The default Compose service is a one-shot CLI runner. The additional examples
 use `local` as a persistent UI/controller and `agent` as an outbound executor.
