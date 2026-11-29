@@ -18,6 +18,106 @@ Inside the test folder, the following files are added:
 - `screenshot.png` - A screenshot of the final page load
 - `/filmstrip` - A collection of screenshots during the page load that could be used for a filmstrip
 
+## Local workspace
+
+Start the installed run/results UI without cloud services:
+
+```sh
+telescope local --resultsDir ./results --port 4321
+```
+
+The workspace saves definitions, jobs, captures, and delivery history in that
+directory. Closing the browser leaves a job running; reopening the same directory
+retains prior results. Each rerun creates a new capture. Saved definitions omit
+credentials/cookies and sensitive headers; captured request data keeps its normal
+Telescope contents. `--no-open` prints the address without opening the host browser.
+
+The default listener is loopback. Container/private deployments can explicitly use
+`--host 0.0.0.0`; set a stable `TELESCOPE_LOCAL_TOKEN` (24–256 letters, digits,
+underscores, or hyphens) and allow intended hostnames with
+`TELESCOPE_ALLOWED_HOSTS`. Open the startup address containing the session token,
+or enter it on the workspace sign-in page. The token protects control requests and
+private media. Browser profiles and control metadata are kept under `.telescope/`
+and are excluded from exports.
+
+CLI/API runs can use the same library with `--resultsDir`. `result.json` records
+capture identity, outcome, and artifact integrity; incomplete/dry/failed captures
+are distinguished from passed runs. Failed API results include `testId` and
+`resultsPath` when a capture directory exists. Programmatic `signal` and
+`onProgress` options support cancellation and lifecycle reporting.
+
+## Multi-step scripts
+
+Use a trusted local ESM `.mjs`/`.js` file with named `steps` exports:
+
+```js
+export const steps = [
+  {
+    name: 'Open the page',
+    kind: 'navigation',
+    run: async ({ page, url }) => {
+      await page.goto(url);
+      await page.locator('body').waitFor();
+    },
+  },
+  {
+    name: 'Inspect the page',
+    kind: 'interaction',
+    run: async ({ page }) => {
+      await page.getByRole('heading').first().waitFor();
+    },
+  },
+];
+```
+
+```sh
+telescope https://example.com --script ./journey.mjs --html --zip
+```
+
+An optional exported `setup({ page, context, url })` runs before measurement.
+Callbacks define readiness; there is no implicit initial navigation or mandatory
+idle wait. Navigation steps commit one document, while interaction steps remain
+in their document. `--timeout` is the default action limit and `--scriptTimeout`
+caps the whole script. Scripts preserve browser state and save per-step metrics,
+requests, console, screenshots, and HARs under `steps/`, indexed by `scenario.json`.
+An interaction does not inherit navigation FCP/LCP/TTFB ratings. Later steps are
+skipped after failure. Baseline analysis and multi-step execution are separate runs.
+
+Only trusted code should be provisioned. Local/remote UI selection uses files in
+`TELESCOPE_SCRIPTS_DIR`, pinned by ID and content hash; the UI does not accept script
+source or arbitrary executable paths. With FFmpeg installed, scripted captures
+attempt video alignment using a brief color calibration before unmeasured setup.
+Aligned step recordings and filmstrip frames include measured timing uncertainty.
+If calibration or processing fails, step media is marked unavailable; the original
+full-session recording remains in the capture/archive.
+Static scenario HTML opens directly from disk, and the standalone report processor
+also understands scenario captures.
+
+## Remote agents and ZIP forwarding
+
+The local workspace's **Agents** page or the hosted web UI can enroll an outbound
+agent. Save its one-time credential in a private file on the agent machine:
+
+```sh
+telescope agent --controller https://your-telescope-instance \
+  --tokenFile ./agent.token --allowHosts example.com,cdn.example.com \
+  --spoolDir ./agent-spool
+```
+
+The agent operator controls target/resource hostname access. Use
+`--allowInsecureHttp` only for an explicitly intended development controller.
+The controller owns accepted result files; the agent keeps a bounded temporary
+spool until durable receipt. Results remain accessible after removing the agent.
+Progress, cancellation, explicit retries, and delivery status are available in
+the controller UI. See the [Docker deployment guide](docker/README.md) and the
+[web application guide](../telescope-web/README.md) for deployment configuration.
+
+Optional `UPLOAD_FORWARD_URL` configuration forwards accepted original ZIP
+uploads/imports through a separate durable outbox. Forwarding preserves local
+results and has its own retries, review/retention policy, and administrative UI.
+New local or remote runs are not automatically exported and forwarded. Forwarding
+is disabled unless configured; see the web application guide for settings.
+
 ## Parameters
 
 A full list of parameters can be printed to the terminal by running `telescope --help`. Running `telescope` (or `npx @cloudflare/telescope`) with no arguments also prints the help message.
@@ -216,26 +316,70 @@ telescope -u https://www.example.com -b firefox \
 
 ## Docker
 
-Build and run telescope in a container:
+Build and run from the repository root. The image uses the root lockfile and
+builds only the Telescope workspace:
 
 ```bash
 # Build
-docker compose build
+docker compose -f packages/telescope/docker-compose.yml build telescope
 
 # Run a test
-docker compose run --rm telescope -u https://example.com -b chrome
+docker compose -f packages/telescope/docker-compose.yml run --rm telescope \
+  https://example.com -b chrome
 
-# Run with network throttling
-docker compose run --rm telescope -u https://example.com -b chrome --connectionType 3g
-
-# Results are saved to ./results/
+# Results are saved to packages/telescope/results/ on the host.
 ```
 
-Supports: Chrome, Chrome Beta, Edge, Firefox, and Safari (WebKit).
+You can also build the CLI image directly:
+
+```bash
+docker build --platform linux/amd64 -f packages/telescope/Dockerfile -t telescope .
+mkdir -p results
+docker run --rm --init --shm-size=1g \
+  --security-opt seccomp=packages/telescope/docker/seccomp_profile.json \
+  --mount type=bind,src="${PWD}/results",dst=/app/results \
+  telescope https://example.com -b firefox
+```
+
+The image targets **Linux AMD64** and installs the browser revisions associated
+with the lockfile's Playwright version: Chromium, Chrome, Chrome Beta, Edge,
+Firefox, and WebKit. The `safari` option selects Playwright WebKit; the image does
+not contain native macOS Safari or Chrome Canary. ARM hosts need AMD64 emulation;
+emulated performance measurements should not be compared with native runs as if
+the execution environments were identical.
+
+Compose runs as the image's non-root `node` user (UID/GID 1000), enables process
+reaping, and provides 1 GB of shared memory. Ensure a bind-mounted results
+directory is writable by that user. The included seccomp profile permits the
+user namespaces used by Chromium's sandbox, following the
+[Playwright Docker guidance](https://playwright.dev/docs/docker). Ordinary runs
+need neither host networking nor `NET_ADMIN`, unconfined seccomp, or a Docker
+socket mount. Image builds and runtime checks must be run explicitly.
 
 ### Network Throttling Limitation
 
-Network throttling (`--connectionType`) requires OS-level traffic shaping via the Linux `ifb` kernel module. This works on native Linux machines but **does not work in Docker Desktop (Mac or Windows)**, because the Docker Desktop Linux VM does not include the required kernel module.
+Network throttling (`--connectionType`) requires native Linux traffic shaping,
+the host's `ifb` kernel module, and `NET_ADMIN`. Enable it explicitly through the
+separate `throttling` profile after loading the module on the Docker host:
+
+```bash
+# Run on the native Linux Docker host, not inside the container.
+sudo modprobe ifb
+
+docker compose -f packages/telescope/docker-compose.yml --profile throttling \
+  run --rm telescope-throttled https://example.com -b chrome --connectionType 3g
+```
+
+The throttled service runs as root, adds only the requested network capability,
+and mounts host kernel modules read-only. Its browser sandbox behavior differs
+from the default non-root service. Check results-directory ownership after a
+root-run capture before switching back to the normal service. No `SYS_MODULE`
+capability is granted; the module must already be loaded on the host.
+
+The current throttling implementation does **not support Docker Desktop** on
+macOS or Windows. Use the ordinary service without `--connectionType` there.
+See [docker/README.md](docker/README.md) for runtime configuration and the sandbox
+profile's upstream source.
 
 ## Installation
 
