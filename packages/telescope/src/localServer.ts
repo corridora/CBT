@@ -13,6 +13,7 @@ import { createLocalAgentController } from './localAgentController.js';
 import { LocalForwarder } from './localForwarding.js';
 import { LocalStore } from './localStore.js';
 import { parseLocalOptions, reusableLocalOptions } from './localOptions.js';
+import { createControllerTelemetry } from './localTelemetry.js';
 import { listTrustedScripts, resolveTrustedScript } from './scriptRegistry.js';
 import type {
   LocalJob,
@@ -173,6 +174,8 @@ function terminateWorker(child: ChildProcess): void {
 function localChildEnvironment(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.TELESCOPE_LOCAL_TOKEN;
+  delete env.TELESCOPE_CONTROLLER_OTEL_ENDPOINT;
+  delete env.TELESCOPE_CONTROLLER_OTEL_KEY;
   return env;
 }
 
@@ -237,13 +240,19 @@ export async function startLocalServer(
         ? '127.0.0.1'
         : host;
   const ownOrigin = `http://${displayHost}:${port}`;
-  const directCredential = (
+  const telemetry = createControllerTelemetry(process.env);
+  const configuredCredential = (
     headerToken: unknown,
     authorization?: string | null,
   ): boolean =>
     sameToken(token, headerToken) ||
-    sameToken(browserToken, headerToken) ||
     sameToken(token, authorization?.match(/^Bearer (.+)$/i)?.[1]);
+  const directCredential = (
+    headerToken: unknown,
+    authorization?: string | null,
+  ): boolean =>
+    sameToken(browserToken, headerToken) ||
+    configuredCredential(headerToken, authorization);
   const cookieCredential = (cookieHeader?: string | null): boolean =>
     sameToken(
       browserToken,
@@ -308,6 +317,7 @@ export async function startLocalServer(
       .filter(item => item.status === 'queued')
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
     if (!job) return;
+    const finishTestTrace = telemetry?.startTest(job.options.browser);
     let scriptPath: string | undefined;
     try {
       if (job.script)
@@ -319,6 +329,7 @@ export async function startLocalServer(
       job.status = 'failed';
       job.error = (error as Error).message;
       update(job);
+      finishTestTrace?.('failed');
       setImmediate(drain);
       return;
     }
@@ -379,6 +390,7 @@ export async function startLocalServer(
       else if (!cancellationRequested) delete job.error;
       if (cancellationRequested) job.error = 'Test cancelled';
       update(job);
+      finishTestTrace?.(job.status);
       active = undefined;
       if (closing) closeStorage();
       else setImmediate(drain);
@@ -491,6 +503,25 @@ export async function startLocalServer(
       }
       const url = new URL(request.url ?? '/', `http://${requestHost}`);
       const method = request.method ?? 'GET';
+      if (telemetry) {
+        const parent = request.headers.traceparent;
+        const trustedParent =
+          loopback &&
+          typeof parent === 'string' &&
+          configuredCredential(
+            request.headers['x-telescope-token'],
+            request.headers.authorization,
+          )
+            ? parent
+            : undefined;
+        const finishTrace = telemetry.startRequest(
+          url.pathname,
+          method,
+          trustedParent,
+        );
+        if (finishTrace)
+          response.once('finish', () => finishTrace(response.statusCode));
+      }
       if (url.pathname === '/health' && method === 'GET') {
         json(response, 200, {
           status: closing ? 'stopping' : 'ready',

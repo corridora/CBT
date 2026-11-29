@@ -44,6 +44,15 @@ session credential that expires when the local service restarts. Browser
 profiles and control metadata are kept under `.telescope/` and are excluded
 from exports.
 
+The local controller can export OpenTelemetry traces when both
+`TELESCOPE_CONTROLLER_OTEL_ENDPOINT` and `TELESCOPE_CONTROLLER_OTEL_KEY` are set.
+Set the endpoint to the Corridora OTLP HTTP base URL over HTTPS. HTTP is accepted
+on loopback for local collectors. Traces identify the service as
+`corridora-telescope-controller` and include controller route classes and browser
+run timings and outcomes. The export excludes capture contents, target URLs,
+identifiers, and credentials from span attributes. The capture worker and browser
+process do not receive the exporter settings.
+
 CLI/API runs can use the same library with `--resultsDir`. `result.json` records
 capture identity, outcome, and artifact integrity; incomplete/dry/failed captures
 are distinguished from passed runs. Failed API results include `testId` and
