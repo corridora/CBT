@@ -37,7 +37,7 @@ import type {
 const PROTOCOL = 1;
 const REQUEST_TIMEOUT = 20_000;
 const MAX_ARCHIVE = 16 * 1024 * 1024;
-const Id = z.string().uuid();
+const Id = z.guid();
 const Claim = z.object({
   id: Id,
   attemptId: Id,

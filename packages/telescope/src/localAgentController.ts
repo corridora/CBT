@@ -16,7 +16,7 @@ import { generateTestID } from './helpers.js';
 import { parseLocalOptions } from './localOptions.js';
 import type { LocalStore } from './localStore.js';
 
-const UUID = z.string().uuid();
+const UUID = z.guid();
 const LEASE_MS = 90_000;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_ZIP_BYTES = 128 * 1024 * 1024;
