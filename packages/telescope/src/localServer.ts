@@ -15,6 +15,10 @@ import { LocalStore } from './localStore.js';
 import { parseLocalOptions, reusableLocalOptions } from './localOptions.js';
 import { createControllerTelemetry } from './localTelemetry.js';
 import { listTrustedScripts, resolveTrustedScript } from './scriptRegistry.js';
+import {
+  hasManagedScenario,
+  managedScenarioTimeout,
+} from './managedScenario.js';
 import type {
   LocalJob,
   LocalServerOptions,
@@ -343,6 +347,15 @@ export async function startLocalServer(
     let completed = false;
     let workerResult: TestResult | undefined;
     let timedOut = false;
+    const testTimeout = job.options.timeout ?? DEFAULT_OPTIONS.timeout;
+    let executionBudget = Math.max(testTimeout, 30_000);
+    if (hasManagedScenario(job.options)) {
+      // Browser startup and step-media processing also need bounded time.
+      executionBudget =
+        testTimeout + managedScenarioTimeout(job.options) + 120_000;
+    } else if (job.script) {
+      executionBudget = job.options.scriptTimeout ?? executionBudget + 600_000;
+    }
     const deadline = setTimeout(
       () => {
         if (!active || active.job.id !== job.id) return;
@@ -352,15 +365,7 @@ export async function startLocalServer(
         if (child.connected) child.send({ type: 'cancel' });
         active.killTimer = setTimeout(() => terminateWorker(child), 10_000);
       },
-      Math.min(
-        3_660_000,
-        job.script
-          ? (job.options.scriptTimeout ??
-              Math.max(job.options.timeout ?? DEFAULT_OPTIONS.timeout, 30_000) +
-                600_000) + 60_000
-          : Math.max(job.options.timeout ?? DEFAULT_OPTIONS.timeout, 30_000) +
-              60_000,
-      ),
+      Math.min(3_660_000, executionBudget + 60_000),
     );
     active = { child, job, deadline, cancelled: false };
 
@@ -527,6 +532,7 @@ export async function startLocalServer(
           status: closing ? 'stopping' : 'ready',
           mode: 'local',
           busy: Boolean(active),
+          managedScenarios: true,
         });
         return;
       }
@@ -774,6 +780,10 @@ export async function startLocalServer(
           .parse(body.options);
         const { scriptId, scriptHash, ...testOptions } = references;
         const parsedOptions = parseLocalOptions(testOptions);
+        if (scriptId && hasManagedScenario(parsedOptions))
+          throw new Error(
+            'Choose either a trusted script or browser action steps',
+          );
         const selected = scriptId
           ? resolveTrustedScript(scriptId, scriptHash)
           : undefined;
@@ -824,6 +834,11 @@ export async function startLocalServer(
           .passthrough()
           .parse(body.options);
         const { scriptId, scriptHash, ...testOptions } = references;
+        const parsedOptions = parseLocalOptions(testOptions);
+        if (scriptId && hasManagedScenario(parsedOptions))
+          throw new Error(
+            'Choose either a trusted script or browser action steps',
+          );
         const selected = scriptId
           ? resolveTrustedScript(scriptId, scriptHash)
           : undefined;
@@ -831,7 +846,7 @@ export async function startLocalServer(
           {
             name: body.name,
             description: body.description,
-            options: parseLocalOptions(testOptions),
+            options: parsedOptions,
             script: selected
               ? { id: selected.id, sha256: selected.sha256 }
               : undefined,

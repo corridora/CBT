@@ -18,6 +18,7 @@ import {
 } from './schemas.js';
 import { parseWithSchema, parseCLIOption } from './validation.js';
 import { getPackageVersion } from './packageVersion.js';
+import { hasManagedScenario, managedScenario } from './managedScenario.js';
 import type { ZodSchema } from 'zod';
 
 function parseNumeric<T>(schema: ZodSchema<T>, value: string, flag: string): T {
@@ -154,7 +155,11 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
     ...options,
     baseline: options.baseline ?? DEFAULT_OPTIONS.baseline,
   };
-  if (config.script && config.baseline) {
+  const isManagedScenario = hasManagedScenario(config);
+  if (config.script && isManagedScenario) {
+    throw new Error('Choose either a trusted script or browser action steps');
+  }
+  if ((config.script || isManagedScenario) && config.baseline) {
     throw new Error(
       'Baseline analysis cannot reproduce a scripted session; run it as a separate single-page test',
     );
@@ -165,9 +170,23 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
   ) {
     throw new Error('scriptTimeout must be a positive integer');
   }
-  const script = config.script
-    ? await (await import('./scriptRunner.js')).loadTestScript(config.script)
-    : undefined;
+  if (
+    config.repeatView &&
+    (config.allowedHosts ||
+      config.block?.length ||
+      config.blockDomains?.length ||
+      Object.keys(config.overrideHost ?? {}).length ||
+      Object.keys(config.delay ?? {}).length)
+  ) {
+    throw new Error(
+      'Repeat view requires an unmodified browser HTTP cache and cannot be combined with request routing',
+    );
+  }
+  const script = isManagedScenario
+    ? managedScenario(config)
+    : config.script
+      ? await (await import('./scriptRunner.js')).loadTestScript(config.script)
+      : undefined;
   const browserConfig = new BrowserConfig().getBrowserConfig(
     config.browser || 'chrome',
     config,

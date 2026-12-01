@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { normalizeCLIConfig } from './config.js';
 import { normalizeUrlScheme } from './helpers.js';
+import { DeclarativeScriptStepsSchema } from './managedScenario.js';
 import {
   AuthSchema,
   CookiesSchema,
@@ -45,6 +46,8 @@ const localOptionsSchema = z
     width: z.number().int().positive().max(8192).optional(),
     height: z.number().int().positive().max(8192).optional(),
     timeout: z.number().int().positive().max(600_000).optional(),
+    repeatView: z.boolean().optional(),
+    scriptSteps: DeclarativeScriptStepsSchema.optional(),
     scriptTimeout: z.number().int().positive().max(3_600_000).optional(),
     frameRate: z.number().int().positive().max(60).optional(),
     connectionType: z
@@ -79,7 +82,8 @@ export function parseLocalOptions(input: unknown): LaunchOptions {
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('The target must use HTTP or HTTPS');
   }
-  const { args, device, deviceName, ...options } = parsed;
+  const { args, device, deviceName, repeatView, scriptSteps, ...options } =
+    parsed;
   const config = normalizeCLIConfig({
     ...options,
     url: normalizedUrl,
@@ -96,6 +100,8 @@ export function parseLocalOptions(input: unknown): LaunchOptions {
             ? 'firefox'
             : 'chrome';
   }
+  if (repeatView !== undefined) config.repeatView = repeatView;
+  if (scriptSteps !== undefined) config.scriptSteps = scriptSteps;
   return config;
 }
 
@@ -114,6 +120,7 @@ export function reusableLocalOptions(options: LaunchOptions): LaunchOptions {
     'width',
     'height',
     'timeout',
+    'repeatView',
     'scriptTimeout',
     'frameRate',
     'connectionType',
@@ -144,6 +151,16 @@ export function reusableLocalOptions(options: LaunchOptions): LaunchOptions {
   }
   if (options.device) safe.device = options.device;
   if (options.deviceName) safe.deviceName = options.deviceName;
+  if (options.scriptSteps)
+    safe.scriptSteps = options.scriptSteps.map(step => {
+      if (step.type !== 'navigate') return step;
+      const destination = new URL(step.url);
+      for (const key of [...destination.searchParams.keys()]) {
+        if (/(token|secret|password|api[-_]?key)/i.test(key))
+          destination.searchParams.delete(key);
+      }
+      return { ...step, url: destination.href };
+    });
   return safe;
 }
 

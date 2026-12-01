@@ -72,6 +72,7 @@ import { runBaselinePipeline } from './baseline.js';
 import { BrowserConfig } from './browsers.js';
 import { acquireExecutionLease } from './executionLease.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
+import { hasManagedScenario } from './managedScenario.js';
 import {
   isAllowedBrowserURL,
   startAgentBrowserProxy,
@@ -456,6 +457,9 @@ class TestRunner {
 
   async preparePage(page: Page): Promise<void> {
     this.setupConsoleMessages(page);
+    // Playwright disables the HTTP cache when a route is present. A repeat
+    // view uses native request timing for HAR attribution instead.
+    if (this.options.repeatView) return;
 
     if (
       this.options.overrideHost &&
@@ -949,8 +953,12 @@ class TestRunner {
   async writeArtifacts(): Promise<void> {
     this.writeJSON('console.json', this.consoleMessages);
     this.writeJSON('resources.json', this.resourceTimings);
-    if (this.metrics && !this.options.script)
+    if (this.metrics && !this.isScripted)
       this.writeJSON('metrics.json', this.metrics);
+  }
+
+  private get isScripted(): boolean {
+    return Boolean(this.options.script || hasManagedScenario(this.options));
   }
 
   /** Writes portable capture identity, status, and integrity metadata atomically. */
@@ -1036,7 +1044,7 @@ class TestRunner {
     await this.closeContext();
     await this.stopThrottling();
     if (
-      !this.options.script &&
+      !this.isScripted &&
       existsSync(path.join(this.paths.results, 'pageload.har'))
     )
       this.fillOutHar();
@@ -1066,7 +1074,7 @@ class TestRunner {
     //create our filmstrip
     await this.createFilmStrip();
 
-    if (this.options.html && this.metrics && !this.options.script) {
+    if (this.options.html && this.metrics && !this.isScripted) {
       try {
         copyFileSync(
           path.resolve(

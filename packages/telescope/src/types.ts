@@ -169,6 +169,10 @@ export interface LaunchOptions {
   onProgress?: (progress: RunProgress) => void;
   /** Trusted local ESM module path or in-process script definition. */
   script?: string | TestScript;
+  /** Bounded navigation and browser interactions executed as a measured journey. */
+  scriptSteps?: DeclarativeScriptStep[];
+  /** Replays the view in the same browser context with its cache and session. */
+  repeatView?: boolean;
   scriptTimeout?: number;
   baseline?: boolean;
   browser?: BrowserName;
@@ -378,6 +382,10 @@ export interface ScriptContext {
 }
 
 export type ScriptStepKind = 'navigation' | 'interaction';
+
+export type DeclarativeScriptStep =
+  | { type: 'navigate'; url: string }
+  | { type: 'click' | 'wait'; selector: string };
 
 /** One measured action, with explicit browser readiness defined by its callback. */
 export interface ScriptStep {

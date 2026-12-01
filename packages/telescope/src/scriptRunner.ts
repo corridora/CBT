@@ -17,6 +17,10 @@ import ejs from 'ejs';
 
 import { ScenarioManifestSchema } from './contracts.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
+import {
+  hasManagedScenario,
+  managedScenarioTimeout,
+} from './managedScenario.js';
 import { calibrateStepMedia, generateStepMedia } from './stepMedia.js';
 import type { StepMediaCalibration } from './stepMedia.js';
 import type { TestRunner } from './testRunner.js';
@@ -341,7 +345,9 @@ export async function executeScript(
     throw new Error('Script requires an initialized browser session');
   const started = performance.now();
   const defaultTimeout = runner.options.timeout ?? DEFAULT_OPTIONS.timeout;
-  const totalTimeout = runner.options.scriptTimeout;
+  const totalTimeout = hasManagedScenario(runner.options)
+    ? managedScenarioTimeout(runner.options)
+    : runner.options.scriptTimeout;
   if (
     totalTimeout !== undefined &&
     (!Number.isSafeInteger(totalTimeout) || totalTimeout <= 0)
@@ -549,6 +555,18 @@ export async function executeScript(
     }
     for (const [index, step] of script.steps.entries()) {
       runner.throwIfAborted();
+      if (runner.options.repeatView && index === script.steps.length / 2) {
+        // Start a new document in the same context without making the first
+        // repeat navigation a browser reload, which can revalidate the cache.
+        await boundedAction(
+          async () => {
+            await page.goto('about:blank');
+          },
+          remaining(defaultTimeout),
+          'Prepare repeat view',
+          runner,
+        );
+      }
       const result = scenario.steps[index];
       const before = await snapshot(page);
       knownDocuments.add(before.timeOrigin);
@@ -814,6 +832,45 @@ export async function executeScript(
   if (failure) throw failure;
 }
 
+interface TimedRequest {
+  start: number;
+  method: string;
+  owner?: string;
+}
+
+function firstRequestAtOrAfter(
+  requests: TimedRequest[],
+  start: number,
+): number {
+  let low = 0;
+  let high = requests.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (requests[middle].start < start) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function timedHarOwner(
+  entry: HarEntry,
+  requests: TimedRequest[],
+): string | undefined {
+  const timestamp = Date.parse(entry.startedDateTime);
+  if (!Number.isFinite(timestamp)) return undefined;
+  const tolerance = 10;
+  const first = firstRequestAtOrAfter(requests, timestamp - tolerance);
+  const owners = new Set<string | undefined>();
+  for (let index = first; index < requests.length; index++) {
+    const match = requests[index];
+    if (match.start > timestamp + tolerance) break;
+    if (match.method === entry.request.method) owners.add(match.owner);
+  }
+  // With the HTTP cache enabled there is no injected request identifier.
+  // Preserve ambiguous entries in the session HAR rather than misattribute them.
+  return owners.size === 1 ? owners.values().next().value : undefined;
+}
+
 function finalizeStepArtifacts(
   runner: TestRunner,
   scenario: ScenarioManifest,
@@ -829,32 +886,37 @@ function finalizeStepArtifacts(
   if (!existsSync(filename)) throw new Error('Session HAR was not finalized');
   const har = JSON.parse(readFileSync(filename, 'utf8')) as HarData;
   har.log.entries = runner.mergeEntries(har.log.entries, null);
-  const ownerFor = (entry: HarEntry): string | undefined => {
-    const id = entry.request.headers.find(
-      header => header.name.toLowerCase() === 'x-telescope-id',
-    )?.value;
-    return id ? headerOwners.get(id) : undefined;
-  };
   const scopedResources = new Map<string, ResourceTiming[]>();
   const unmatched: ResourceTiming[] = [];
-  const requestsByURL = new Map<string, { start: number; owner?: string }[]>();
+  const requestsByURL = new Map<string, TimedRequest[]>();
   for (const [request, owner] of requests) {
     const values = requestsByURL.get(request.url()) ?? [];
-    values.push({ start: request.timing().startTime, owner });
+    values.push({
+      start: request.timing().startTime,
+      method: request.method(),
+      owner,
+    });
     requestsByURL.set(request.url(), values);
   }
   for (const values of requestsByURL.values())
     values.sort((left, right) => left.start - right.start);
+  const entriesByOwner = new Map<string, HarEntry[]>();
+  for (const entry of har.log.entries) {
+    const id = entry.request.headers.find(
+      header => header.name.toLowerCase() === 'x-telescope-id',
+    )?.value;
+    const owner = runner.options.repeatView
+      ? timedHarOwner(entry, requestsByURL.get(entry.request.url) ?? [])
+      : id && headerOwners.get(id);
+    if (!owner) continue;
+    const entries = entriesByOwner.get(owner) ?? [];
+    entries.push(entry);
+    entriesByOwner.set(owner, entries);
+  }
   for (const { resource, timeOrigin } of resourceEntries.values()) {
     const timestamp = timeOrigin + resource.startTime;
     const values = requestsByURL.get(resource.name) ?? [];
-    let low = 0;
-    let high = values.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (values[middle].start < timestamp - 50) low = middle + 1;
-      else high = middle;
-    }
+    const low = firstRequestAtOrAfter(values, timestamp - 50);
     const first = values[low];
     const second = values[low + 1];
     const owner =
@@ -876,14 +938,12 @@ function finalizeStepArtifacts(
   for (const step of scenario.steps) {
     const capture = captures.get(step.id);
     if (!capture) continue;
-    const entries = har.log.entries
-      .filter(entry => ownerFor(entry) === step.id)
-      .map(entry => ({
-        ...entry,
-        _stepId: step.id,
-        _stepStartOffsetMs:
-          Date.parse(entry.startedDateTime) - capture.startedEpoch,
-      }));
+    const entries = (entriesByOwner.get(step.id) ?? []).map(entry => ({
+      ...entry,
+      _stepId: step.id,
+      _stepStartOffsetMs:
+        Date.parse(entry.startedDateTime) - capture.startedEpoch,
+    }));
     const references = new Set(
       entries.map(entry => entry.pageref).filter(Boolean),
     );

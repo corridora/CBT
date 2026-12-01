@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { BrowserConfig } from '../src/browsers.js';
 import { ScenarioManifestSchema } from '../src/contracts.js';
 import { launchTest } from '../src/index.js';
+import { parseLocalOptions } from '../src/localOptions.js';
+import { managedScenarioTimeout } from '../src/managedScenario.js';
 import type {
   ConsoleMessage,
   HarData,
@@ -89,8 +91,31 @@ describe('Scripted browser journeys', () => {
   let directory: string;
   let baseURL: string;
   let ffmpegAvailable: boolean;
+  const warmCookies: Array<string | undefined> = [];
+  let warmAssetRequests = 0;
   const server = createServer((request, response) => {
     const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    if (pathname === '/warm-start' || pathname === '/warm-next') {
+      if (pathname === '/warm-start') warmCookies.push(request.headers.cookie);
+      response.writeHead(200, {
+        'Content-Type': 'text/html',
+        'Cache-Control': 'no-store',
+        'Set-Cookie': 'warm-session=ready; Path=/',
+      });
+      response.end(`<!doctype html><link rel="stylesheet" href="/warm.css">
+        <button id="reveal" onclick="document.querySelector('#ready').hidden=false">Reveal</button>
+        <p hidden id="ready">Ready</p>`);
+      return;
+    }
+    if (pathname === '/warm.css') {
+      warmAssetRequests++;
+      response.writeHead(200, {
+        'Content-Type': 'text/css',
+        'Cache-Control': 'public, max-age=3600',
+      });
+      response.end('body { background: #112233; color: white; }');
+      return;
+    }
     if (pathname === '/first' || pathname === '/second') {
       const color = pathname === '/first' ? '#8a1834' : '#204e2e';
       response.writeHead(200, {
@@ -172,6 +197,94 @@ describe('Scripted browser journeys', () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(directory, { recursive: true, force: true });
   });
+
+  test('restricts controller options to bounded declarative browser actions', () => {
+    const url = `${baseURL}/warm-start`;
+    const scriptSteps = [
+      { type: 'navigate' as const, url: `${baseURL}/warm-next` },
+    ];
+    expect(
+      parseLocalOptions({ url, repeatView: true, scriptSteps }),
+    ).toMatchObject({
+      url,
+      repeatView: true,
+      scriptSteps,
+    });
+    for (const options of [
+      { script: '/tmp/untrusted.mjs' },
+      { scriptSteps: [{ type: 'evaluate', expression: '1' }] },
+      { scriptSteps: [{ type: 'navigate', url: 'file:///tmp/file' }] },
+      {
+        scriptSteps: [{ type: 'click', selector: '#target >> xpath=//button' }],
+      },
+      { scriptSteps: Array.from({ length: 11 }, () => scriptSteps[0]) },
+    ])
+      expect(() => parseLocalOptions({ url, ...options })).toThrow();
+    expect(
+      managedScenarioTimeout({ timeout: 3000, repeatView: true, scriptSteps }),
+    ).toBe(35_000);
+    expect(
+      managedScenarioTimeout({
+        timeout: 120_000,
+        repeatView: true,
+        scriptSteps: Array.from({ length: 10 }, () => scriptSteps[0]),
+      }),
+    ).toBe(600_000);
+  });
+
+  test.each(browsers)(
+    'replays declarative steps with a warm HTTP cache in %s',
+    async browser => {
+      warmCookies.length = 0;
+      warmAssetRequests = 0;
+      const completed = await launchTest({
+        url: `${baseURL}/warm-start`,
+        browser,
+        repeatView: true,
+        scriptSteps: [
+          { type: 'click', selector: '#reveal' },
+          { type: 'wait', selector: '#ready' },
+          { type: 'navigate', url: `${baseURL}/warm-next` },
+        ],
+        headless: true,
+        width: 640,
+        height: 360,
+        resultsDir: directory,
+      });
+      if (!completed.success) throw new Error(completed.error);
+      const scenario = scenarioAt(completed.resultsPath);
+      expect(scenario.steps.map(step => step.status)).toEqual(
+        Array(8).fill('passed'),
+      );
+      expect(scenario.steps.map(step => step.kind)).toEqual([
+        'navigation',
+        'interaction',
+        'interaction',
+        'navigation',
+        'navigation',
+        'interaction',
+        'interaction',
+        'navigation',
+      ]);
+      expect(scenario.steps[0].name).toMatch(/^First view/);
+      expect(scenario.steps[4].name).toMatch(/^Repeat view/);
+      expect(scenario.steps[4].documentTimeOrigin).not.toBe(
+        scenario.steps[0].documentTimeOrigin,
+      );
+      expect(urls(harAt(completed.resultsPath, scenario.steps[0]))).toContain(
+        '/warm-start',
+      );
+      expect(urls(harAt(completed.resultsPath, scenario.steps[4]))).toContain(
+        '/warm-start',
+      );
+      expect(urls(harAt(completed.resultsPath, scenario.steps[7]))).toContain(
+        '/warm-next',
+      );
+      expect(warmCookies).toEqual([undefined, 'warm-session=ready']);
+      expect(warmAssetRequests).toBe(1);
+    },
+    120_000,
+  );
 
   describe.each(browsers)('%s', browser => {
     let result: SuccessfulTestResult;
