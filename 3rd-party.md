@@ -1,0 +1,46 @@
+# 3rd Party Notices
+
+This file maintains third-party acknowledgements for Corridora Telescope and
+the Corridora CBT documentation.
+
+## HTTP Archive Wappalyzer
+
+HTTP Archive's Wappalyzer fork is selected for the planned CBT technology
+detection integration. Its engine and technology definitions will be pinned
+to a reviewed commit from `main` during implementation. [Project and contributors](https://github.com/HTTPArchive/wappalyzer/tree/main)
+
+The repository includes the GNU General Public License, version 3. Preserve
+the upstream notices with incorporated files and record the exact revision,
+local modifications, and corresponding source when distributing covered
+components. [Upstream license](https://github.com/HTTPArchive/wappalyzer/blob/main/LICENSE)
+
+The integration is planned. The imported revision and release source links
+will be recorded here when the component is incorporated.
+
+## Lighthouse and Chrome Launcher
+
+The optional CBT audit uses Lighthouse **13.6.0** and Chrome Launcher **1.2.3**.
+Both are distributed under Apache-2.0. Preserve the upstream license and
+copyright notices with agent distributions. Raw audit output is saved privately;
+CBT reports render normalized scores and selected remediation text.
+
+- [Lighthouse source and license](https://github.com/GoogleChrome/lighthouse)
+- [Chrome Launcher source and license](https://github.com/GoogleChrome/chrome-launcher)
+
+## CO₂.js and Sustainable Web Design Model
+
+Corridora's central result index uses **@tgwf/co2 0.19.0**, pinned with SWD model
+version 4, to estimate emissions from observed transfer bytes. The code is
+Apache-2.0. The package includes separately licensed datasets; preserve the
+complete package LICENSE. The default model uses global intensity assumptions;
+CBT does not fetch hosting status or send tested URLs to a carbon provider.
+
+- [Green Web Foundation CO₂.js](https://github.com/thegreenwebfoundation/co2.js)
+- [Code and dataset license notices](https://github.com/thegreenwebfoundation/co2.js/blob/main/LICENSE)
+- [SWD model methodology](https://sustainablewebdesign.org/estimating-digital-emissions/)
+
+The bundled average intensity data is attributed to Ember Climate, and the
+marginal intensity data to the Green Web Foundation, under CC-BY-SA. Bundled Electricity Maps data has separate ODbL
+terms. See the package license for attribution, source, and redistribution
+requirements. The CBT panel labels the model, library version, assumptions,
+and coverage with every estimate.

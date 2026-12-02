@@ -187,6 +187,7 @@ Options:
   --list                        Generate list of results in HTML (default: false)
   --overrideHost <object>       Override the hostname of a URI with another host (Expects: {"example.com": "example.org"})
   --zip                         Zip the results of the test into the results directory. (default: false)
+  --lighthouse                 Run a separate desktop Lighthouse audit
   --uploadUrl <string>          Upload zipped results to URL. Must be a valid URL if provided. (default: null)
   --dry                         Dry run (do not run test, just save config and cleanup) (default: false)
   --userAgent <string>          Set the browser User Agent
@@ -526,3 +527,21 @@ Our CI pipeline is set up to run tests on every push to the repository so you ca
 At this point, to limit the length of the tests and (to simplify compatibility with GitHub Actions) it runs tests in headless mode on `firefox` only.
 
 If you want to run the same configuration locally, you can run `CI=true npm test`. You can override the default headless CI mode by setting the `HEADLESS` environment variable to `false`. However, you can't override the set of browsers that the CI configuration runs (it will always run `firefox` only).
+
+
+### Optional Lighthouse audit
+
+Pass `--lighthouse` or `lighthouse: true` in `LaunchOptions` to audit the starting
+URL after the native capture closes. This runs pinned Lighthouse in a fresh
+Chromium profile with the desktop preset and simulated throttling. Install
+Chromium with the agent. The audit does not replay scripts, repeat views, or
+page authentication. Request-modifying settings and custom device profiles are
+not supported for this initial audit mode.
+
+The capture retains `lighthouse.json` and includes it in its manifest and ZIP.
+An audit failure writes an unavailable status and preserves the native capture.
+Cancellation stops the audit with the test. Managed Corridora submissions charge
+one extra unit per configuration and display the total before submission. Upload
+through Corridora's normal publication flow to see normalized scores and findings
+in the shared Insights panel. Carbon estimates are calculated centrally from
+verified capture transfer sizes after publication.

@@ -175,6 +175,8 @@ export interface LaunchOptions {
   repeatView?: boolean;
   scriptTimeout?: number;
   baseline?: boolean;
+  /** Separate desktop Lighthouse audit of the starting URL. */
+  lighthouse?: boolean;
   browser?: BrowserName;
   headers?: Record<string, string>;
   cookies?: Cookie | Cookie[];
@@ -1101,6 +1103,8 @@ export interface CLIOptions {
   scriptTimeout?: number;
   url?: string;
   baseline?: boolean;
+  /** Separate desktop Lighthouse audit of the starting URL. */
+  lighthouse?: boolean;
   browser?: string;
   headers?: Record<string, string>;
   cookies?: Cookie | Cookie[];

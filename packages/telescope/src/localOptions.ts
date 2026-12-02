@@ -69,6 +69,7 @@ const localOptionsSchema = z
     args: z.array(z.string().max(2048)).max(100).optional(),
     disableJS: z.boolean().optional(),
     baseline: z.boolean().optional(),
+    lighthouse: z.boolean().optional(),
     userAgent: z.string().max(2048).optional(),
     agentExtra: z.string().max(2048).optional(),
   })
@@ -134,6 +135,7 @@ export function reusableLocalOptions(options: LaunchOptions): LaunchOptions {
     'args',
     'disableJS',
     'baseline',
+    'lighthouse',
     'userAgent',
     'agentExtra',
   ] as const;

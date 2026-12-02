@@ -155,6 +155,23 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
     ...options,
     baseline: options.baseline ?? DEFAULT_OPTIONS.baseline,
   };
+  if (
+    config.lighthouse &&
+    (config.auth ||
+      config.cookies ||
+      config.headers ||
+      config.device ||
+      config.script ||
+      (config.allowedHosts && config.args?.length) ||
+      config.block?.length ||
+      config.blockDomains?.length ||
+      Object.keys(config.overrideHost ?? {}).length ||
+      Object.keys(config.delay ?? {}).length)
+  ) {
+    throw new Error(
+      'Lighthouse supports an unauthenticated starting page without request modifications',
+    );
+  }
   const isManagedScenario = hasManagedScenario(config);
   if (config.script && isManagedScenario) {
     throw new Error('Choose either a trusted script or browser action steps');
@@ -545,6 +562,10 @@ export default function browserAgent(): void {
       ),
     );
 
+  program.option(
+    '--lighthouse',
+    'Run a separate desktop Lighthouse audit of the starting page',
+  );
   program.parse(process.argv);
 
   // Show help and exit when invoked with no arguments at all

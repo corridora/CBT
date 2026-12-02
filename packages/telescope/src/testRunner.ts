@@ -1154,6 +1154,12 @@ class TestRunner {
     }
 
     if (status === 'passed') this.throwIfAborted();
+    if (this.options.lighthouse && status === 'passed') {
+      await (
+        await import('./lighthouseAudit.js')
+      ).runLighthouseAudit(this.options, this.paths.results);
+      this.throwIfAborted();
+    }
     // Include the terminal capture state and every completed artifact in archives.
     await this.writeResultManifest(status, error);
 

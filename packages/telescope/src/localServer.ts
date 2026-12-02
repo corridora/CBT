@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFile, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ejs from 'ejs';
+import playwright from 'playwright';
 import { z } from 'zod';
 
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
@@ -356,6 +357,7 @@ export async function startLocalServer(
     } else if (job.script) {
       executionBudget = job.options.scriptTimeout ?? executionBudget + 600_000;
     }
+    if (job.options.lighthouse) executionBudget += 150_000;
     const deadline = setTimeout(
       () => {
         if (!active || active.job.id !== job.id) return;
@@ -534,6 +536,7 @@ export async function startLocalServer(
           busy: Boolean(active),
           managedScenarios: true,
           managedCaptureSettings: true,
+          lighthouse: fs.existsSync(playwright.chromium.executablePath()),
         });
         return;
       }

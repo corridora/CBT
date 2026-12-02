@@ -147,7 +147,7 @@ function expectedArtifact(filename: string): boolean {
   )
     return false;
   if (
-    /^(config|metrics|resources|console|result|identity|scenario)\.json$/.test(
+    /^(config|metrics|resources|console|result|identity|scenario|lighthouse)\.json$/.test(
       filename,
     )
   )

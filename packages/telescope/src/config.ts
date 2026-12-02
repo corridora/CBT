@@ -49,6 +49,7 @@ export function normalizeCLIConfig(options: CLIOptions): LaunchOptions {
     script: options.script,
     scriptTimeout: options.scriptTimeout,
     baseline: options.baseline ?? DEFAULT_OPTIONS.baseline,
+    lighthouse: options.lighthouse,
     browser: options.browser as BrowserName | undefined,
     width: options.width,
     height: options.height,
