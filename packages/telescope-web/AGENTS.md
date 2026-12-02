@@ -2,7 +2,7 @@
 
 ## Package Overview
 
-`telescope-web` is an Astro + Cloudflare Workers web application that serves as the Telescope results UI. It is a fully independent project from the core `packages/telescope/` library — do not mix concerns between the two packages.
+`telescope-web` is an Astro + Cloudflare Workers web application that serves as the Telescope results UI. It has its own tooling configuration and imports shared defaults and contracts from `packages/telescope/`; coordinate changes to those contracts across both packages.
 
 Key subdirectories:
 
@@ -64,7 +64,7 @@ npm test                     # vitest run
 
 ## Architecture Notes
 
-- This package is **fully excluded** from `packages/telescope/` tooling configs and from root-level build/lint/test workspace scripts.
+- This package has its own tooling configs and participates in root-level workspace builds/tests. It does not currently declare a `lint` script. Its build scripts build the core package first.
 - `node_modules` is hoisted to the repo root via npm workspaces — do not run `npm install` from within this directory expecting a local `node_modules`.
 - Environment-specific config is controlled via `CLOUDFLARE_ENV` (set by `cross-env` in npm scripts) and Wrangler environments.
 - D1 database bindings are configured in `wrangler.toml` per environment.
