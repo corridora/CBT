@@ -1,7 +1,7 @@
 # 3rd Party Notices
 
-This file maintains third-party acknowledgements for Corridora Telescope and
-the Corridora CBT documentation.
+This file maintains third-party acknowledgements for Cross Browser Test (CBT),
+which is built on Telescope by Cloudflare, and its documentation.
 
 ## HTTP Archive Wappalyzer
 
