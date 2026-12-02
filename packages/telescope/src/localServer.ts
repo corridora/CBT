@@ -533,6 +533,7 @@ export async function startLocalServer(
           mode: 'local',
           busy: Boolean(active),
           managedScenarios: true,
+          managedCaptureSettings: true,
         });
         return;
       }

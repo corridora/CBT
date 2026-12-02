@@ -548,6 +548,16 @@ describe('Local HTTP workspace without browser execution', () => {
     if (directory) fs.rmSync(directory, { recursive: true, force: true });
   }, 15_000);
 
+  it('advertises managed capture settings from the installed controller', async () => {
+    const health = await fetch(`${base}/health`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      status: 'ready',
+      mode: 'local',
+      managedCaptureSettings: true,
+    });
+  });
+
   it('requires configured authentication on a loopback listener', async () => {
     for (const method of ['GET', 'POST']) {
       const session = await fetch(`${base}/api/local/session`, { method });
@@ -609,7 +619,13 @@ describe('Local HTTP workspace without browser execution', () => {
     expect(reads.status).toBe(200);
     const body = JSON.stringify({
       name: 'HTTP saved definition',
-      options: { url: TARGET, browser: 'firefox' },
+      options: {
+        url: TARGET,
+        browser: 'chromium',
+        width: 1600,
+        height: 900,
+        cpuThrottle: 2.5,
+      },
     });
     const rejected = await fetch(`${base}/api/local/definitions`, {
       method: 'POST',
@@ -632,7 +648,10 @@ describe('Local HTTP workspace without browser execution', () => {
     });
     expect(accepted.status).toBe(201);
     expect(await accepted.json()).toMatchObject({
-      definition: { name: 'HTTP saved definition', options: { url: TARGET } },
+      definition: {
+        name: 'HTTP saved definition',
+        options: { url: TARGET, width: 1600, height: 900, cpuThrottle: 2.5 },
+      },
     });
   });
 
