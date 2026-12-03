@@ -44,3 +44,17 @@ marginal intensity data to the Green Web Foundation, under CC-BY-SA. Bundled Ele
 terms. See the package license for attribution, source, and redistribution
 requirements. The CBT panel labels the model, library version, assumptions,
 and coverage with every estimate.
+
+## WPT result importer ZIP libraries
+
+The Corridora API's saved-result importer uses **yauzl 3.4.0** for ZIP reading
+and **yazl 3.3.1** for deterministic directory packaging. Both are MIT licensed,
+copyright (c) 2014 Josh Wolfe. Preserve the complete upstream MIT license files
+and bundled dependency notices with distributions. These dependencies belong
+to the Corridora API; they are not added to the Telescope agent package.
+
+- [yauzl source and license](https://github.com/thejoshwolfe/yauzl/blob/master/LICENSE)
+- [yazl source and license](https://github.com/thejoshwolfe/yazl/blob/master/LICENSE)
+
+The adapter converts supplied data independently and preserves original WPT
+results. It does not incorporate the WebPageTest agent or server implementation.
