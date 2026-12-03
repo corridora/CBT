@@ -538,6 +538,10 @@ Chromium with the agent. The audit does not replay scripts, repeat views, or
 page authentication. Request-modifying settings and custom device profiles are
 not supported for this initial audit mode.
 
+Lighthouse controls its separate Chromium process through a pipe, including on
+managed hosts that block loopback TCP. Its two-minute deadline covers browser
+startup and the audit; an unavailable audit preserves the native capture.
+
 The capture retains `lighthouse.json` and includes it in its manifest and ZIP.
 An audit failure writes an unavailable status and preserves the native capture.
 Cancellation stops the audit with the test. Managed Corridora submissions charge

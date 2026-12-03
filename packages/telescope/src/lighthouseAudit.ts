@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import lighthouse from 'lighthouse';
 import desktopConfig from 'lighthouse/core/config/desktop-config.js';
-import { launch } from 'chrome-launcher';
+import { launch } from 'puppeteer-core';
 import playwright from 'playwright';
 import { startAgentBrowserProxy } from './agentBrowserProxy.js';
 import type { LaunchOptions } from './types.js';
@@ -16,48 +16,58 @@ export async function runLighthouseAudit(
   const destination = path.join(directory, 'lighthouse.json');
   let chrome: Awaited<ReturnType<typeof launch>> | undefined;
   let proxy: Awaited<ReturnType<typeof startAgentBrowserProxy>> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
   const abort = () => controller.abort();
   options.signal?.addEventListener('abort', abort, { once: true });
+  // Include browser startup in the audit deadline. A blocked control connection
+  // must never prevent the native capture from reaching its terminal manifest.
+  const stopped = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => reject(new Error('Audit stopped')),
+      { once: true },
+    );
+  });
+  const timer = setTimeout(() => controller.abort(), 120_000);
   try {
     options.signal?.throwIfAborted();
-    const chromePath = playwright.chromium.executablePath();
-    if (!existsSync(chromePath)) throw new Error('Chromium unavailable');
-    if (options.allowedHosts)
-      proxy = await startAgentBrowserProxy(options.allowedHosts);
-    chrome = await launch({
-      chromePath,
-      handleSIGINT: false,
-      connectionPollInterval: 100,
-      maxConnectionRetries: 100,
-      chromeFlags: [
-        '--headless=new',
-        '--disable-dev-shm-usage',
-        '--no-first-run',
-        '--disable-quic',
-        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-        ...(proxy
-          ? [
-              `--proxy-server=${proxy.server}`,
-              '--proxy-bypass-list=<-loopback>',
-              '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-            ]
-          : []),
-      ],
-    });
-    const stopped = new Promise<never>((_, reject) => {
-      const stop = () => reject(new Error('Audit stopped'));
-      if (controller.signal.aborted) stop();
-      else controller.signal.addEventListener('abort', stop, { once: true });
-      timer = setTimeout(() => controller.abort(), 120_000);
-    });
-    const result = await Promise.race([
-      stopped,
-      lighthouse(
+    const audit = async () => {
+      const chromePath = playwright.chromium.executablePath();
+      if (!existsSync(chromePath)) throw new Error('Chromium unavailable');
+      if (options.allowedHosts)
+        proxy = await startAgentBrowserProxy(options.allowedHosts);
+      controller.signal.throwIfAborted();
+      chrome = await launch({
+        executablePath: chromePath,
+        // Managed hosts block loopback TCP. Pass an existing pipe-backed page to
+        // Lighthouse so it never creates a WebSocket/debugging-port connection.
+        pipe: true,
+        signal: controller.signal,
+        timeout: 10_000,
+        protocolTimeout: 10_000,
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
+        defaultViewport: null,
+        ignoreDefaultArgs: ['--enable-automation'],
+        args: [
+          '--disable-dev-shm-usage',
+          '--no-first-run',
+          '--disable-quic',
+          '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+          ...(proxy
+            ? [
+                `--proxy-server=${proxy.server}`,
+                '--proxy-bypass-list=<-loopback>',
+                '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+              ]
+            : []),
+        ],
+      });
+      const page = await chrome.newPage();
+      return lighthouse(
         options.url,
         {
-          port: chrome.port,
           logLevel: 'silent',
           output: 'json',
           onlyCategories: [
@@ -78,8 +88,10 @@ export async function runLighthouseAudit(
           maxWaitForLoad: Math.min(options.timeout ?? 30_000, 60_000),
         },
         desktopConfig,
-      ),
-    ]);
+        page,
+      );
+    };
+    const result = await Promise.race([stopped, audit()]);
     if (!result || result.lhr.runtimeError)
       throw new Error('Audit unavailable');
     await writeFile(
@@ -107,10 +119,26 @@ export async function runLighthouseAudit(
       { mode: 0o600 },
     );
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
     try {
-      await chrome?.kill();
+      if (chrome) {
+        const browser = chrome;
+        let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            browser.close(),
+            new Promise<void>(resolve => {
+              cleanupTimer = setTimeout(() => {
+                browser.process()?.kill('SIGKILL');
+                resolve();
+              }, 5_000);
+            }),
+          ]);
+        } finally {
+          if (cleanupTimer) clearTimeout(cleanupTimer);
+        }
+      }
     } catch {
       /* The process may already have exited. */
     }
