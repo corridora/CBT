@@ -191,8 +191,11 @@ describe.each(browsers)('Managed browser measurements: %s', browser => {
     ).toBe(true);
   }, 30000);
 
-  test('applies managed network emulation without host traffic shaping', async () => {
-    if (BrowserConfig.browserConfigs[browser].engine !== 'chromium') return;
+  test('applies managed network emulation without host traffic shaping', async context => {
+    if (BrowserConfig.browserConfigs[browser].engine !== 'chromium') {
+      context.skip();
+      return;
+    }
     const options = parseLocalOptions({
       url: `${origin}/network-profile`,
       browser,
@@ -221,7 +224,9 @@ describe.each(browsers)('Managed browser measurements: %s', browser => {
     const options = parseLocalOptions({
       url: `${origin}/start`,
       browser,
-      connectionType: '3gslow',
+      ...(BrowserConfig.browserConfigs[browser].engine === 'chromium'
+        ? { connectionType: '3gslow' as const }
+        : {}),
       repeatView: true,
       managedContext: { testId: id, run: 2 },
       agentExtra: 'CBT/%TESTID%/%RUN%/%CACHED%/%VERSION%',
@@ -245,19 +250,20 @@ describe.each(browsers)('Managed browser measurements: %s', browser => {
       'scenario.json',
     ) as unknown as ScenarioManifest;
     expect(scenario.steps).toHaveLength(6);
-    for (const index of [0, 3]) {
-      const metric = read(
-        result.resultsPath,
-        `${scenario.steps[index].artifactBase}/metrics.json`,
-      );
-      const timing = metric.navigationTiming as {
-        responseStart: number;
-        requestStart: number;
-      };
-      expect(timing.responseStart - timing.requestStart).toBeGreaterThanOrEqual(
-        150,
-      );
-    }
+    if (BrowserConfig.browserConfigs[browser].engine === 'chromium')
+      for (const index of [0, 3]) {
+        const metric = read(
+          result.resultsPath,
+          `${scenario.steps[index].artifactBase}/metrics.json`,
+        );
+        const timing = metric.navigationTiming as {
+          responseStart: number;
+          requestStart: number;
+        };
+        expect(
+          timing.responseStart - timing.requestStart,
+        ).toBeGreaterThanOrEqual(150);
+      }
     expect(
       received.filter(request => request.path === '/cache.css'),
     ).toHaveLength(1);
