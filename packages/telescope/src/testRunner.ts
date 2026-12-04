@@ -73,6 +73,10 @@ import { BrowserConfig } from './browsers.js';
 import { acquireExecutionLease } from './executionLease.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
 import { hasManagedScenario } from './managedScenario.js';
+import { applyManagedNetwork } from './managedNetwork.js';
+import { collectCustomMetrics } from './customMetrics.js';
+import { expandTelescopeVariables } from './managedOptions.js';
+import { getPackageVersion } from './packageVersion.js';
 import {
   isAllowedBrowserURL,
   startAgentBrowserProxy,
@@ -181,25 +185,27 @@ class TestRunner {
    */
   async setupBlocking(page: Page): Promise<void> {
     if (this.options.blockDomains && this.options.blockDomains.length > 0) {
-      const domains: string[] = [];
+      const domainNames = new Set(
+        this.options.blockDomains.map(domain => domain.toLowerCase()),
+      );
 
-      this.options.blockDomains.forEach(domain => {
-        domains.push('//' + domain + '/'); /* Domain part of URL */
-      });
-
-      const domain_rx = new RegExp(domains.join('|'));
-
-      await page.route(domain_rx, async (route: Route) => {
-        route.abort();
-      });
+      await page.route(
+        url => domainNames.has(url.hostname.toLowerCase()),
+        async (route: Route) => {
+          route.abort();
+        },
+      );
     }
 
     if (this.options.block && this.options.block.length > 0) {
-      const blocks_rx = new RegExp(this.options.block.join('|'));
+      const substrings = [...this.options.block];
 
-      await page.route(blocks_rx, async (route: Route) => {
-        route.abort();
-      });
+      await page.route(
+        url => substrings.some(value => url.href.includes(value)),
+        async (route: Route) => {
+          route.abort();
+        },
+      );
     }
 
     return;
@@ -266,7 +272,7 @@ class TestRunner {
     return Promise.all(
       Object.entries(this.options.delay).map(async ([regexString, delay]) => {
         log(
-          `Adding a rule for delaying URLs matching '${regexString}' regex for ${delay} (using "${this.options.delayUsing}" method)`,
+          `Configuring response delay: ${delay}ms (${this.options.delayUsing})`,
         );
 
         let regex: RegExp;
@@ -312,13 +318,20 @@ class TestRunner {
         this.paths.temporaryContext,
       );
     }
-    //turn on logging
-    this.selectedBrowser.logger = {
-      isEnabled: (_name: string, _severity: string) => true,
-      log: (name: string, severity: string, message: string) => {
-        console.log(name + ' ' + severity + ' ' + message);
-      },
-    };
+    // Only attach a logger for explicit debug runs. Never emit Playwright's
+    // raw messages: they can contain HTTP credentials and browser arguments.
+    if (this.options.debug) {
+      this.selectedBrowser.logger = {
+        isEnabled: () => true,
+        log: (name: string, severity: string) => {
+          console.log(
+            `${name.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64)} ${severity}`,
+          );
+        },
+      };
+    } else {
+      delete this.selectedBrowser.logger;
+    }
     if (this.options.disableJS) {
       this.selectedBrowser.javaScriptEnabled = false;
     }
@@ -403,9 +416,22 @@ class TestRunner {
         const originalUserAgent = await tmppage.evaluate(
           () => navigator.userAgent,
         );
-        this.selectedBrowser.userAgent = originalUserAgent.concat(
+        this.selectedBrowser.userAgent = (
+          this.options.device?.userAgent ?? originalUserAgent
+        ).concat(
           ' ',
-          this.options.agentExtra.trim(),
+          expandTelescopeVariables(
+            this.options.agentExtra.trim(),
+            undefined,
+            {
+              url: this.options.url,
+              testId: this.options.managedContext?.testId ?? this.TESTID,
+              run: this.options.managedContext?.run ?? 1,
+              cached: false,
+              version: getPackageVersion(),
+            },
+            true,
+          ),
         );
       } finally {
         await tmpbrowser.close();
@@ -419,6 +445,9 @@ class TestRunner {
         ...this.selectedBrowser,
         timeout: this.options.timeout ?? DEFAULT_OPTIONS.timeout,
         ...managedOptions,
+        ...(this.options.customMetrics?.length
+          ? { serviceWorkers: 'block' }
+          : {}),
       } as Parameters<typeof browserType.launchPersistentContext>[1],
     );
     this.browserInstance = browser;
@@ -555,7 +584,7 @@ class TestRunner {
           cookie.url = this.testURL;
         }
       }
-      log(cookies);
+      log(`Applying ${cookies.length} configured cookies`);
       await context.addCookies(cookies);
     }
   }
@@ -611,6 +640,15 @@ class TestRunner {
     }
     //collect metrics
     await this.collectMetrics();
+    if (!this.isScripted && this.options.customMetrics?.length) {
+      await this.writeArtifacts();
+      await collectCustomMetrics(
+        this.page,
+        this.options,
+        this.paths.results,
+        'view',
+      );
+    }
   }
 
   /** Flushes HAR/video once; callers may safely await this more than once. */
@@ -792,6 +830,13 @@ class TestRunner {
       return;
     }
 
+    if (this.options.managedContext) {
+      if (!this.page)
+        throw new Error('Managed network emulation requires a browser page');
+      await applyManagedNetwork(this.page, this.options);
+      return;
+    }
+
     // Check for Docker Desktop environment before attempting throttling
     if (isDockerDesktop()) {
       throw new Error(
@@ -836,7 +881,7 @@ class TestRunner {
     this.throwIfAborted();
     this.reportProgress('launching');
     this.releaseExecutionLease = await acquireExecutionLease(
-      !!this.options.connectionType,
+      !!this.options.connectionType && !this.options.managedContext,
     );
     this.throwIfAborted();
     const browser = await this.createBrowser();

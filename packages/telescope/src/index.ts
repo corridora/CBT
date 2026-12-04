@@ -19,6 +19,7 @@ import {
 import { parseWithSchema, parseCLIOption } from './validation.js';
 import { getPackageVersion } from './packageVersion.js';
 import { hasManagedScenario, managedScenario } from './managedScenario.js';
+import { parseTelescopeCaptureOptions } from './managedOptions.js';
 import type { ZodSchema } from 'zod';
 
 function parseNumeric<T>(schema: ZodSchema<T>, value: string, flag: string): T {
@@ -58,6 +59,10 @@ export type {
 
 export type {
   AgentOptions,
+  TelescopeCaptureOptions,
+  TelescopeCustomMetric,
+  TelescopeParameter,
+  TelescopeDeviceProfile,
   ArtifactDescriptor,
   ForwardMetadata,
   ForwardingDelivery,
@@ -144,6 +149,11 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
     );
   }
   options.signal?.throwIfAborted();
+  const measurements = parseTelescopeCaptureOptions({
+    parameters: options.parameters,
+    customMetrics: options.customMetrics,
+    disableJS: options.disableJS,
+  });
   if (
     options.resultsDir !== undefined &&
     (typeof options.resultsDir !== 'string' || !options.resultsDir.trim())
@@ -153,6 +163,10 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
   const config: LaunchOptions = {
     ...DEFAULT_OPTIONS,
     ...options,
+    ...(measurements.parameters ? { parameters: measurements.parameters } : {}),
+    ...(measurements.customMetrics
+      ? { customMetrics: measurements.customMetrics }
+      : {}),
     baseline: options.baseline ?? DEFAULT_OPTIONS.baseline,
   };
   if (
@@ -213,7 +227,13 @@ async function executeTest(options: LaunchOptions): Promise<TestResult> {
     process.env.DEBUG_MODE = 'true';
   }
 
-  log(config);
+  log({
+    browser: config.browser,
+    timeout: config.timeout,
+    repeatView: Boolean(config.repeatView),
+    scriptedSteps: config.scriptSteps?.length ?? 0,
+    customMetrics: config.customMetrics?.length ?? 0,
+  });
 
   const Runner = getRunner(config, browserConfig);
   const abort = (): void => {

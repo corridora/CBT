@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { normalizeCLIConfig } from './config.js';
 import { normalizeUrlScheme } from './helpers.js';
+import { parseTelescopeCaptureOptions } from './managedOptions.js';
 import { DeclarativeScriptStepsSchema } from './managedScenario.js';
 import {
   AuthSchema,
@@ -68,6 +69,12 @@ const localOptionsSchema = z
     blockDomains: z.array(z.string().max(253)).max(100).optional(),
     args: z.array(z.string().max(2048)).max(100).optional(),
     disableJS: z.boolean().optional(),
+    debug: z.boolean().optional(),
+    managedContext: z
+      .strictObject({ testId: z.uuid(), run: z.number().int().min(1).max(10) })
+      .optional(),
+    parameters: z.record(z.string(), z.unknown()).optional(),
+    customMetrics: z.array(z.unknown()).max(20).optional(),
     baseline: z.boolean().optional(),
     lighthouse: z.boolean().optional(),
     userAgent: z.string().max(2048).optional(),
@@ -83,8 +90,28 @@ export function parseLocalOptions(input: unknown): LaunchOptions {
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('The target must use HTTP or HTTPS');
   }
-  const { args, device, deviceName, repeatView, scriptSteps, ...options } =
-    parsed;
+  const {
+    args,
+    device,
+    deviceName,
+    repeatView,
+    scriptSteps,
+    managedContext,
+    parameters,
+    customMetrics,
+    ...options
+  } = parsed;
+  const managed = parseTelescopeCaptureOptions({ parameters, customMetrics });
+  if (managedContext)
+    parseTelescopeCaptureOptions(
+      {
+        ...parsed,
+        device: typeof device === 'string' ? device : deviceName,
+        flags: args,
+      },
+      parsed.browser,
+      normalizedUrl,
+    );
   const config = normalizeCLIConfig({
     ...options,
     url: normalizedUrl,
@@ -103,6 +130,9 @@ export function parseLocalOptions(input: unknown): LaunchOptions {
   }
   if (repeatView !== undefined) config.repeatView = repeatView;
   if (scriptSteps !== undefined) config.scriptSteps = scriptSteps;
+  if (managedContext) config.managedContext = managedContext;
+  if (managed.parameters) config.parameters = managed.parameters;
+  if (managed.customMetrics) config.customMetrics = managed.customMetrics;
   return config;
 }
 
@@ -187,7 +217,7 @@ export function redactLocalConfig(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      /^(auth|httpCredentials|cookies|env|command|signal|onProgress)$/i.test(
+      /^(auth|httpCredentials|cookies|headers|parameters|customMetrics|env|command|signal|onProgress)$/i.test(
         key,
       ) || /(authorization|cookie|token|secret|password|api[-_]?key)/i.test(key)
         ? '[redacted]'

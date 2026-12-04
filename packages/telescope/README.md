@@ -528,7 +528,6 @@ At this point, to limit the length of the tests and (to simplify compatibility w
 
 If you want to run the same configuration locally, you can run `CI=true npm test`. You can override the default headless CI mode by setting the `HEADLESS` environment variable to `false`. However, you can't override the set of browsers that the CI configuration runs (it will always run `firefox` only).
 
-
 ### Optional Lighthouse audit
 
 Pass `--lighthouse` or `lighthouse: true` in `LaunchOptions` to audit the starting
@@ -549,3 +548,33 @@ one extra unit per configuration and display the total before submission. Upload
 through Corridora's normal publication flow to see normalized scores and findings
 in the shared Insights panel. Carbon estimates are calculated centrally from
 verified capture transfer sizes after publication.
+
+### Managed CBT settings and custom measurements
+
+Managed controller health exposes `optionsVersion: 1`, the installed package
+version and a public Playwright device catalog. The managed dispatcher carries
+validated settings in private JSON; credentials, parameters and custom source
+are excluded from ordinary status and debug logs. Uploads for managed CBT stay
+fixed to Corridora.
+
+Declarative script fields accept `%URL%`, `%HOST%`, `%ORIGIN%` and `%TEST_ID%`.
+`agentExtra` separately accepts `%TESTID%`, `%RUN%`, `%CACHED%` and `%VERSION%`.
+Typed string/number/boolean parameters bind as values; `%%` escapes a percent.
+Substitution never adds commands or evaluates Node code.
+
+Library/controller `customMetrics` definitions use an ID, name, positive
+revision, declared number/boolean/string/JSON type, optional unit, `step`/`view`
+scope and `user-timing`, `page-value` or `javascript` collection. JavaScript is a
+browser function body that returns a value; typed inputs are available as
+`parameters.name`. Native evidence is frozen first. Collection allows at most
+20 definitions, 8 KiB UTF-8 source, 16 KiB output and two seconds per definition.
+Private `custom-metrics.json` artifacts include value/status, definition hash and
+run/view/step provenance. Undefined, null, errors and deadlines remain explicit.
+WPT request/body/accessibility/cookie/DNS objects are not supplied.
+
+Managed Chromium connection profiles use per-target browser emulation without
+changing host interfaces. Native CLI `--connectionType` retains its existing
+host-shaping behavior. Custom collection temporarily disables network access and
+restores the managed profile afterward without disabling the warm HTTP cache.
+See the [managed CBT guide](https://corridora.ai/docs/cbt/run-configuration) for
+browser UI configuration and authenticated Corridora publication.

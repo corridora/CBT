@@ -17,6 +17,7 @@ import ejs from 'ejs';
 
 import { ScenarioManifestSchema } from './contracts.js';
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
+import { collectCustomMetrics } from './customMetrics.js';
 import {
   hasManagedScenario,
   managedScenarioTimeout,
@@ -715,6 +716,23 @@ export async function executeScript(
         }
         active = undefined;
         persist();
+        if (
+          result.status === 'passed' &&
+          runner.options.customMetrics?.length
+        ) {
+          const viewEnd =
+            index === script.steps.length - 1 ||
+            (runner.options.repeatView &&
+              index === script.steps.length / 2 - 1);
+          await collectCustomMetrics(
+            page,
+            runner.options,
+            path.join(runner.paths.results, result.artifactBase),
+            'step',
+            result.id,
+            viewEnd,
+          );
+        }
       }
     }
     if (invariantError) throw invariantError;

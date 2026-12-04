@@ -157,6 +157,10 @@ export type SimplifiedBrowserConfigOptions = Omit<
  */
 export interface LaunchOptions {
   url: string;
+  /** Server-generated execution identity; never a capture-directory identity. */
+  managedContext?: { testId: string; run: number };
+  parameters?: Record<string, TelescopeParameter>;
+  customMetrics?: TelescopeCustomMetric[];
   /** Persistent output root, resolved against the caller's working directory. */
   resultsDir?: string;
   /** Override the environment-derived browser display setting. */
@@ -1212,3 +1216,57 @@ export const mimeTypes: Record<string, string> = {
   webp: 'image/webp',
   woff2: 'font/woff2',
 };
+
+// Managed capture and browser-only custom measurement contracts.
+export interface TelescopeDeviceProfile {
+  name: string;
+  browser: 'chrome' | 'firefox' | 'safari';
+  width: number;
+  height: number;
+  isMobile?: boolean;
+}
+export interface TelescopeParameter {
+  type: 'string' | 'number' | 'boolean';
+  value: string | number | boolean;
+  secret?: boolean;
+}
+export interface TelescopeCustomMetric {
+  id: string;
+  name: string;
+  revision: number;
+  type: 'number' | 'boolean' | 'string' | 'json';
+  unit?: string;
+  kind: 'javascript' | 'user-timing' | 'page-value';
+  source: string;
+  scope: 'view' | 'step';
+}
+export interface TelescopeCaptureOptions {
+  device?: string;
+  headers?: Record<string, string>;
+  cookies?: Record<string, unknown>[];
+  flags?: string[];
+  blockDomains?: string[];
+  block?: string[];
+  delay?: Record<string, number>;
+  delayUsing?: 'continue' | 'fulfill';
+  firefoxPrefs?: Record<string, string | number | boolean>;
+  connectionType?:
+    'cable' | 'dsl' | '4g' | '3g' | '3gfast' | '3gslow' | '2g' | 'fios';
+  frameRate?: number;
+  disableJS?: boolean;
+  debug?: boolean;
+  auth?: { username: string; password: string; origin?: string };
+  overrideHost?: Record<string, string>;
+  userAgent?: string;
+  agentExtra?: string;
+  parameters?: Record<string, TelescopeParameter>;
+  customMetrics?: TelescopeCustomMetric[];
+}
+
+export interface TelescopeVariableContext {
+  url: string;
+  testId: string;
+  run: number;
+  cached: boolean;
+  version: string;
+}

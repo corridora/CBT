@@ -9,6 +9,8 @@ import playwright from 'playwright';
 import { z } from 'zod';
 
 import { DEFAULT_OPTIONS } from './defaultOptions.js';
+import { getPackageVersion } from './packageVersion.js';
+import { TELESCOPE_OPTIONS_VERSION } from './managedOptions.js';
 import { recoverExecutionLease } from './executionLease.js';
 import { createLocalAgentController } from './localAgentController.js';
 import { LocalForwarder } from './localForwarding.js';
@@ -536,6 +538,20 @@ export async function startLocalServer(
           busy: Boolean(active),
           managedScenarios: true,
           managedCaptureSettings: true,
+          optionsVersion: TELESCOPE_OPTIONS_VERSION,
+          agentVersion: getPackageVersion(),
+          devices: Object.entries(playwright.devices).map(([name, device]) => ({
+            name,
+            browser:
+              device.defaultBrowserType === 'webkit'
+                ? 'safari'
+                : device.defaultBrowserType === 'firefox'
+                  ? 'firefox'
+                  : 'chrome',
+            width: device.viewport.width,
+            height: device.viewport.height,
+            isMobile: device.isMobile,
+          })),
           lighthouse: fs.existsSync(playwright.chromium.executablePath()),
         });
         return;
